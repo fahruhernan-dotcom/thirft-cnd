@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { supabase, mapStockCheckRow } from "@/lib/supabase";
 
 export async function GET(
-  req: Request,
+  _req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
@@ -10,34 +10,25 @@ export async function GET(
     const stockCheckId = Number(id);
 
     if (isNaN(stockCheckId)) {
-      return NextResponse.json({ error: "Invalid audit ID" }, { status: 400 });
+      return NextResponse.json({ error: "ID audit tidak valid" }, { status: 400 });
     }
 
-    const check = await db.stockCheck.findUnique({
-      where: { id: stockCheckId },
-      include: {
-        stockCheckDetails: {
-          include: {
-            item: {
-              include: {
-                type: true,
-                grade: true,
-              },
-            },
-          },
-        },
-      },
-    });
+    const { data, error } = await supabase
+      .from("stock_check")
+      .select("*, stock_check_detail(*, items(*, types(*), grades(*)))")
+      .eq("id", stockCheckId)
+      .maybeSingle();
 
-    if (!check) {
-      return NextResponse.json({ error: "Audit not found" }, { status: 404 });
+    if (error) throw error;
+    if (!data) {
+      return NextResponse.json({ error: "Audit tidak ditemukan" }, { status: 404 });
     }
 
-    return NextResponse.json({ check });
+    return NextResponse.json({ check: mapStockCheckRow(data) });
   } catch (error: unknown) {
     console.error("Failed to fetch stock check detail:", error);
     return NextResponse.json(
-      { error: "Failed to fetch stock check detail." },
+      { error: "Gagal mengambil detail stock opname." },
       { status: 500 }
     );
   }

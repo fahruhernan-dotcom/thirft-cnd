@@ -1,71 +1,71 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { supabase, mapItemRow } from "@/lib/supabase";
 
+// Add-only stock intake (set/overwrite mode removed per Revisi 1)
 export async function POST(req: Request) {
   try {
     const body = await req.json();
-    const { itemId, mode, qty, price, note } = body;
+    const { itemId, qty, price, note } = body;
 
     if (!itemId || qty === undefined) {
       return NextResponse.json(
-        { error: "itemId and qty are required." },
+        { error: "Produk dan jumlah tambah stok wajib diisi." },
         { status: 400 }
-      );
-    }
-
-    const currentItem = await db.item.findUnique({
-      where: { id: Number(itemId) },
-      include: { type: true, grade: true },
-    });
-
-    if (!currentItem) {
-      return NextResponse.json(
-        { error: "Item not found." },
-        { status: 404 }
       );
     }
 
     const intakeQty = Number(qty);
-    if (isNaN(intakeQty) || intakeQty < 0) {
+    if (isNaN(intakeQty) || intakeQty <= 0) {
       return NextResponse.json(
-        { error: "Quantity must be a non-negative number." },
+        { error: "Jumlah tambah stok harus lebih dari 0." },
         { status: 400 }
       );
     }
 
-    let newStock = currentItem.stock;
-    if (mode === "set") {
-      newStock = intakeQty;
-    } else {
-      // default 'add'
-      newStock = currentItem.stock + intakeQty;
+    const { data: currentItem, error: fetchErr } = await supabase
+      .from("items")
+      .select("*, types(*), grades(*)")
+      .eq("id", Number(itemId))
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+    if (!currentItem) {
+      return NextResponse.json(
+        { error: "Produk tidak ditemukan." },
+        { status: 404 }
+      );
     }
 
-    const updateData: { stock: number; price?: number } = { stock: newStock };
+    const newStock = Number(currentItem.stock) + intakeQty;
+    const updatePayload: Record<string, unknown> = {
+      stock: newStock,
+      updated_at: new Date().toISOString(),
+    };
+
     if (price !== undefined && price !== null && !isNaN(Number(price))) {
-      updateData.price = Number(price);
+      updatePayload.price = Math.max(0, Number(price));
     }
 
-    const updatedItem = await db.item.update({
-      where: { id: currentItem.id },
-      data: updateData,
-      include: {
-        type: true,
-        grade: true,
-      },
-    });
+    const { data: updated, error: updErr } = await supabase
+      .from("items")
+      .update(updatePayload)
+      .eq("id", currentItem.id)
+      .select("*, types(*), grades(*)")
+      .single();
+
+    if (updErr) throw updErr;
 
     return NextResponse.json({
       success: true,
-      item: updatedItem,
-      previousStock: currentItem.stock,
-      newStock: updatedItem.stock,
+      item: mapItemRow(updated),
+      previousStock: Number(currentItem.stock),
+      newStock: Number(updated.stock),
       note: note || null,
     });
   } catch (error: unknown) {
     console.error("Stock intake failed:", error);
     return NextResponse.json(
-      { error: "Failed to process stock intake." },
+      { error: "Gagal memproses input stok masuk." },
       { status: 500 }
     );
   }
