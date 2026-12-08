@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo } from "react";
 import {
   X,
   Plus,
@@ -77,11 +77,15 @@ export function BaleIntakeModal({
   const [step, setStep] = useState<1 | 2 | 3>(1);
 
   // Step 1: Batch info
-  const [batchCode, setBatchCode] = useState("");
+  const [batchCode, setBatchCode] = useState(() =>
+    generateBatchCode(existingBatchCount)
+  );
   const [baleCount, setBaleCount] = useState("1");
   const [costPerBale, setCostPerBale] = useState("4000000");
   const [totalCost, setTotalCost] = useState("4000000");
-  const [openedAt, setOpenedAt] = useState("");
+  const [openedAt, setOpenedAt] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
   const [note, setNote] = useState("");
   const [recordExpense, setRecordExpense] = useState(true);
 
@@ -97,22 +101,6 @@ export function BaleIntakeModal({
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (open) {
-      setStep(1);
-      setBatchCode(generateBatchCode(existingBatchCount));
-      setBaleCount("1");
-      setCostPerBale("4000000");
-      setTotalCost("4000000");
-      setOpenedAt(new Date().toISOString().slice(0, 10));
-      setNote("");
-      setRecordExpense(true);
-      setSelectedTypeId(null);
-      setLines([]);
-      setErrorMsg(null);
-    }
-  }, [open, existingBatchCount]);
 
   // Two-way sync handlers
   const handleBaleCountChange = (val: string) => {

@@ -114,9 +114,9 @@ export default function InventoryPage() {
     text: string;
   } | null>(null);
 
-  const fetchAll = async () => {
+  const fetchAll = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const [itemsRes, balesRes] = await Promise.all([
         fetch("/api/items"),
         fetch("/api/bale-intake"),
@@ -140,7 +140,33 @@ export default function InventoryPage() {
   };
 
   useEffect(() => {
-    fetchAll();
+    let active = true;
+    Promise.all([
+      fetch("/api/items").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+      fetch("/api/bale-intake").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+    ])
+      .then(([itemsRes, balesRes]) => {
+        if (!active) return;
+        if (itemsRes.ok) {
+          setItems(itemsRes.json.items || []);
+          setTypes(itemsRes.json.types || []);
+          setGrades(itemsRes.json.grades || []);
+        }
+        if (balesRes.ok) {
+          setBatches(balesRes.json.batches || []);
+        }
+      })
+      .catch((err) => console.error("Failed to load inventory:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filteredItems = useMemo(() => {
@@ -391,7 +417,7 @@ export default function InventoryPage() {
                 className="w-36"
               />
               <button
-                onClick={fetchAll}
+                onClick={() => void fetchAll()}
                 disabled={loading}
                 title="Muat ulang"
                 className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
@@ -618,23 +644,25 @@ export default function InventoryPage() {
       )}
 
       {/* MULTI-BALE ONBOARDING MODAL */}
-      <BaleIntakeModal
-        open={isBaleModalOpen}
-        onClose={() => setIsBaleModalOpen(false)}
-        types={types}
-        grades={grades}
-        items={items}
-        existingBatchCount={batches.length}
-        onSuccess={(msg) => {
-          setStatusMsg({ type: "success", text: msg });
-          fetchAll();
-        }}
-        onTypeAdded={(newType) => {
-          setTypes((prev) =>
-            prev.some((t) => t.id === newType.id) ? prev : [...prev, newType]
-          );
-        }}
-      />
+      {isBaleModalOpen && (
+        <BaleIntakeModal
+          open={isBaleModalOpen}
+          onClose={() => setIsBaleModalOpen(false)}
+          types={types}
+          grades={grades}
+          items={items}
+          existingBatchCount={batches.length}
+          onSuccess={(msg) => {
+            setStatusMsg({ type: "success", text: msg });
+            fetchAll();
+          }}
+          onTypeAdded={(newType) => {
+            setTypes((prev) =>
+              prev.some((t) => t.id === newType.id) ? prev : [...prev, newType]
+            );
+          }}
+        />
+      )}
 
       {/* QUICK ADD-ONLY STOCK INTAKE MODAL */}
       {isIntakeOpen && selectedItemForIntake && (

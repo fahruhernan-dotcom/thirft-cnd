@@ -100,9 +100,9 @@ export default function BarcodesPage() {
     text: string;
   } | null>(null);
 
-  const fetchData = async () => {
+  const fetchData = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const res = await fetch("/api/items");
       const json = await res.json();
       if (res.ok) {
@@ -131,8 +131,36 @@ export default function BarcodesPage() {
   };
 
   useEffect(() => {
-    fetchData();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    let active = true;
+    fetch("/api/items")
+      .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+      .then(({ ok, json }) => {
+        if (!active || !ok) return;
+        const fetchedTypes: TypeEntity[] = json.types || [];
+        const fetchedGrades: GradeEntity[] = json.grades || [];
+        const fetchedItems: CatalogItem[] = json.items || [];
+        setTypes(fetchedTypes);
+        setGrades(fetchedGrades);
+        setCatalogItems(fetchedItems);
+        if (fetchedTypes.length > 0) {
+          setDefaultTypeId((prev) => prev || fetchedTypes[0].id.toString());
+        }
+        if (fetchedGrades.length > 0) {
+          const gradeA = fetchedGrades.find((g) =>
+            g.gradeName.toLowerCase().includes("a")
+          );
+          setDefaultGradeId(
+            (prev) => prev || (gradeA || fetchedGrades[0]).id.toString()
+          );
+        }
+      })
+      .catch((err) => console.error("Failed to fetch barcode catalog:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const barcodeItems = useMemo(
@@ -685,7 +713,7 @@ export default function BarcodesPage() {
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={fetchData}
+                onClick={() => void fetchData()}
                 disabled={loading}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50"
               >

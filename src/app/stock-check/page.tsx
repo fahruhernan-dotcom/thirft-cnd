@@ -61,9 +61,9 @@ export default function StockCheckPage() {
   } | null>(null);
   const [search, setSearch] = useState("");
 
-  const fetchData = async () => {
+  const fetchData = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const [itemsRes, checksRes] = await Promise.all([
         fetch("/api/items"),
         fetch("/api/stock-check"),
@@ -92,7 +92,36 @@ export default function StockCheckPage() {
   };
 
   useEffect(() => {
-    fetchData();
+    let active = true;
+    Promise.all([
+      fetch("/api/items").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+      fetch("/api/stock-check").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+    ])
+      .then(([itemsRes, checksRes]) => {
+        if (!active) return;
+        if (itemsRes.ok && itemsRes.json.items) {
+          setItems(itemsRes.json.items);
+          const initial: Record<number, number> = {};
+          itemsRes.json.items.forEach((item: Item) => {
+            initial[item.id] = item.stock;
+          });
+          setActualCounts(initial);
+        }
+        if (checksRes.ok && checksRes.json.checks) {
+          setPastChecks(checksRes.json.checks);
+        }
+      })
+      .catch((err) => console.error("Failed to load audit data:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const handleActualCountChange = (itemId: number, valueStr: string) => {

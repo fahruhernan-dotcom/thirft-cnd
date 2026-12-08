@@ -66,9 +66,9 @@ export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchDashboard = async () => {
+  const fetchDashboard = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const res = await fetch("/api/dashboard");
       const json = await res.json();
       if (res.ok) {
@@ -82,7 +82,19 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
-    fetchDashboard();
+    let active = true;
+    fetch("/api/dashboard")
+      .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+      .then(({ ok, json }) => {
+        if (active && ok) setData(json);
+      })
+      .catch((err) => console.error("Dashboard error:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
@@ -100,7 +112,7 @@ export default function DashboardPage() {
 
         <div className="flex items-center gap-2">
           <button
-            onClick={fetchDashboard}
+            onClick={() => void fetchDashboard()}
             disabled={loading}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-50 disabled:opacity-50"
           >

@@ -106,9 +106,9 @@ export default function PosPage() {
   } | null>(null);
   const [receiptSale, setReceiptSale] = useState<CompletedSale | null>(null);
 
-  const fetchItems = async () => {
+  const fetchItems = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const res = await fetch("/api/items");
       const json = await res.json();
       if (res.ok && json.items) {
@@ -122,7 +122,19 @@ export default function PosPage() {
   };
 
   useEffect(() => {
-    fetchItems();
+    let active = true;
+    fetch("/api/items")
+      .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+      .then(({ ok, json }) => {
+        if (active && ok && json.items) setItems(json.items);
+      })
+      .catch((err) => console.error("Failed to load items:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const uniqueTypes = useMemo(() => {
