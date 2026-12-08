@@ -18,6 +18,11 @@ import { formatCurrency, formatDate } from "@/lib/utils";
 import { Select } from "@/components/ui/Select";
 import { GradeBadge, StockStatusBadge } from "@/components/ui/Badge";
 import { BaleIntakeModal } from "@/components/BaleIntakeModal";
+import {
+  BarcodePrintSheet,
+  PrintableBarcodeItem,
+} from "@/components/BarcodePrintSheet";
+import { Printer } from "lucide-react";
 
 interface Item {
   id: number;
@@ -84,6 +89,9 @@ export default function InventoryPage() {
 
   // Multi-Bale Stepper Modal
   const [isBaleModalOpen, setIsBaleModalOpen] = useState(false);
+
+  // Quick Single Barcode Print Modal
+  const [printItems, setPrintItems] = useState<PrintableBarcodeItem[]>([]);
 
   // Quick Add-only Stock Intake Modal State (for individual row quick +)
   const [isIntakeOpen, setIsIntakeOpen] = useState(false);
@@ -275,6 +283,7 @@ export default function InventoryPage() {
 
   return (
     <div className="space-y-5">
+      <div className="no-print space-y-5">
       {/* Header */}
       <div className="flex flex-col gap-3 border-b border-zinc-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -490,15 +499,28 @@ export default function InventoryPage() {
                         <td className="px-3 py-2.5">
                           <StockStatusBadge stock={item.stock} />
                         </td>
-                        <td className="py-2.5 pr-4 pl-3 text-right">
+                    <td className="py-2.5 pr-4 pl-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {(item.barcode || item.sku) && (
                           <button
-                            onClick={() => openIntakeForm(item)}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                            type="button"
+                            onClick={() => setPrintItems([item])}
+                            title="Cetak Label Barcode"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
                           >
-                            <PlusCircle className="h-3 w-3 text-emerald-600" />
-                            Tambah Stok
+                            <Printer className="h-3 w-3 text-indigo-600" />
+                            Barcode
                           </button>
-                        </td>
+                        )}
+                        <button
+                          onClick={() => openIntakeForm(item)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                        >
+                          <PlusCircle className="h-3 w-3 text-emerald-600" />
+                          Tambah Stok
+                        </button>
+                      </div>
+                    </td>
                       </tr>
                     ))
                   )}
@@ -818,6 +840,13 @@ export default function InventoryPage() {
           </div>
         </div>
       )}
+      </div>
+
+      <BarcodePrintSheet
+        open={printItems.length > 0}
+        onClose={() => setPrintItems([])}
+        items={printItems}
+      />
     </div>
   );
 }
