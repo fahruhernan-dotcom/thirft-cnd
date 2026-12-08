@@ -11,12 +11,16 @@ import {
   Printer,
   RotateCcw,
   Search,
-  Tag,
 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { GradeBadge } from "@/components/ui/Badge";
 
 interface Item {
   id: number;
+  sku: string | null;
+  barcode: string | null;
+  name: string | null;
+  imageUrl: string | null;
   typeId: number;
   gradeId: number;
   price: number;
@@ -32,14 +36,19 @@ interface CartItem {
 
 interface CompletedSale {
   id: number;
+  receiptNo: string | null;
   soldAt: string;
   total: number;
+  paymentMethod: string;
+  paidAmount: number;
+  changeAmount: number;
   salesDetails: {
     id: number;
     qty: number;
     priceAtSale: number;
     subtotal: number;
     item: {
+      name?: string | null;
       type: { typeName: string };
       grade: { gradeName: string };
     };
@@ -85,12 +94,17 @@ export default function PosPage() {
   }, [items]);
 
   const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
       const matchesType =
         selectedType === "all" || item.type.typeName === selectedType;
       const matchesSearch =
-        item.type.typeName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        item.grade.gradeName.toLowerCase().includes(searchQuery.toLowerCase());
+        !q ||
+        item.type.typeName.toLowerCase().includes(q) ||
+        item.grade.gradeName.toLowerCase().includes(q) ||
+        (item.name && item.name.toLowerCase().includes(q)) ||
+        (item.sku && item.sku.toLowerCase().includes(q)) ||
+        (item.barcode && item.barcode.toLowerCase().includes(q));
       return matchesType && matchesSearch;
     });
   }, [items, selectedType, searchQuery]);
@@ -98,11 +112,10 @@ export default function PosPage() {
   const addToCart = (item: Item) => {
     setAlertMessage(null);
 
-    // Strict validation: cannot add out of stock
     if (item.stock <= 0) {
       setAlertMessage({
         type: "error",
-        text: `Stok untuk "${item.type.typeName} (Grade ${item.grade.gradeName})" habis (0 pcs). Tidak dapat ditambahkan ke kasir!`,
+        text: `Stok untuk "${item.name || item.type.typeName} (${item.grade.gradeName})" habis (0 pcs).`,
       });
       return;
     }
@@ -113,7 +126,7 @@ export default function PosPage() {
         if (existing.qty + 1 > item.stock) {
           setAlertMessage({
             type: "error",
-            text: `Stok "${item.type.typeName} (Grade ${item.grade.gradeName})" tidak mencukupi! Maksimal hanya tersedia ${item.stock} pcs.`,
+            text: `Stok "${item.name || item.type.typeName}" tidak mencukupi (tersedia ${item.stock} pcs).`,
           });
           return prev;
         }
@@ -131,15 +144,14 @@ export default function PosPage() {
     if (!item) return;
 
     if (newQty <= 0) {
-      removeFromCart(itemId);
+      setCart((prev) => prev.filter((ci) => ci.item.id !== itemId));
       return;
     }
 
-    // STRICT VALIDATION: Block if requested quantity exceeds stock
     if (newQty > item.stock) {
       setAlertMessage({
         type: "error",
-        text: `Stok tidak mencukupi! Maksimum tersedia untuk ${item.type.typeName} (Grade ${item.grade.gradeName}) adalah ${item.stock} pcs.`,
+        text: `Maksimum stok tersedia untuk ${item.name || item.type.typeName} adalah ${item.stock} pcs.`,
       });
       return;
     }
@@ -158,29 +170,19 @@ export default function PosPage() {
     setAlertMessage(null);
   };
 
-  const cartTotal = useMemo(() => {
-    return cart.reduce((sum, ci) => sum + ci.item.price * ci.qty, 0);
-  }, [cart]);
+  const cartTotal = useMemo(
+    () => cart.reduce((sum, ci) => sum + ci.item.price * ci.qty, 0),
+    [cart]
+  );
 
-  const totalCartUnits = useMemo(() => {
-    return cart.reduce((sum, ci) => sum + ci.qty, 0);
-  }, [cart]);
+  const totalCartUnits = useMemo(
+    () => cart.reduce((sum, ci) => sum + ci.qty, 0),
+    [cart]
+  );
 
   const handleCheckout = async () => {
     if (cart.length === 0) return;
     setAlertMessage(null);
-
-    // Final client-side stock validation
-    for (const ci of cart) {
-      const liveItem = items.find((i) => i.id === ci.item.id);
-      if (!liveItem || ci.qty > liveItem.stock) {
-        setAlertMessage({
-          type: "error",
-          text: `Checkout ditolak: Jumlah "${ci.item.type.typeName} (${ci.item.grade.gradeName})" melebihi stok yang ada!`,
-        });
-        return;
-      }
-    }
 
     try {
       setIsSubmitting(true);
@@ -192,6 +194,8 @@ export default function PosPage() {
             itemId: ci.item.id,
             qty: ci.qty,
           })),
+          paymentMethod: "cash",
+          paidAmount: cartTotal,
         }),
       });
 
@@ -200,52 +204,44 @@ export default function PosPage() {
         throw new Error(json.error || "Gagal memproses transaksi kasir.");
       }
 
-      // Success
       setReceiptSale(json.sale);
       setCart([]);
-      fetchItems(); // refresh current stock
+      fetchItems();
       setAlertMessage({
         type: "success",
-        text: `Transaksi #${json.sale.id} berhasil dicatat dan stok telah dikurangi!`,
+        text: `Transaksi ${json.sale.receiptNo || `#${json.sale.id}`} berhasil dicatat.`,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan";
-      setAlertMessage({
-        type: "error",
-        text: msg,
-      });
+      setAlertMessage({ type: "error", text: msg });
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="space-y-6">
-      {/* Title */}
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-            Mesin Kasir (POS)
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Pilih pakaian berdasarkan jenis dan grade untuk transaksi penjualan langsung.
-          </p>
-        </div>
+    <div className="space-y-5">
+      <div className="no-print border-b border-zinc-100 pb-5">
+        <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
+          Kasir Penjualan (POS)
+        </h1>
+        <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm">
+          Pilih pakaian dari katalog untuk mencatat transaksi penjualan.
+        </p>
       </div>
 
-      {/* Alert Banner */}
       {alertMessage && (
         <div
-          className={`flex items-start gap-3 rounded-xl p-4 text-sm font-medium ${
+          className={`no-print flex items-start gap-2.5 rounded-xl border p-3.5 text-xs font-medium ${
             alertMessage.type === "error"
-              ? "border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/50 dark:text-rose-200"
-              : "border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/50 dark:text-emerald-200"
+              ? "border-rose-200 bg-rose-50 text-rose-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
           }`}
         >
           {alertMessage.type === "error" ? (
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           ) : (
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
           )}
           <div className="flex-1">{alertMessage.text}</div>
           <button
@@ -257,31 +253,27 @@ export default function PosPage() {
         </div>
       )}
 
-      {/* Main Grid: Left Catalog, Right Cart */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        {/* Left: Item Selection (7 cols) */}
+      <div className="no-print grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-7">
-          {/* Filters & Search */}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
             <div className="relative flex-1">
-              <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+              <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-zinc-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Cari jenis pakaian (misal: Jeans, Kaos, Jaket)..."
-                className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
+                placeholder="Cari jenis pakaian, nama, SKU..."
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
               />
             </div>
 
-            {/* Type selector pills */}
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 onClick={() => setSelectedType("all")}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                className={`h-8 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                   selectedType === "all"
-                    ? "bg-indigo-600 text-white"
-                    : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300"
+                    ? "bg-zinc-900 text-white"
+                    : "border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
                 }`}
               >
                 Semua
@@ -290,10 +282,10 @@ export default function PosPage() {
                 <button
                   key={type}
                   onClick={() => setSelectedType(type)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold capitalize transition-colors ${
+                  className={`h-8 rounded-lg px-2.5 text-xs font-medium transition-colors ${
                     selectedType === type
-                      ? "bg-indigo-600 text-white"
-                      : "bg-white text-slate-600 hover:bg-slate-100 dark:bg-slate-800 dark:text-slate-300"
+                      ? "bg-zinc-900 text-white"
+                      : "border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
                   }`}
                 >
                   {type}
@@ -302,14 +294,13 @@ export default function PosPage() {
             </div>
           </div>
 
-          {/* Items Grid */}
           {loading ? (
-            <div className="py-20 text-center text-sm text-slate-400">
+            <div className="py-16 text-center text-xs text-zinc-400">
               Memuat katalog pakaian...
             </div>
           ) : filteredItems.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 py-16 text-center text-sm text-slate-400 dark:border-slate-800">
-              Tidak ada pakaian ditemukan.
+            <div className="rounded-xl border border-dashed border-zinc-200 py-14 text-center text-xs text-zinc-400">
+              Tidak ada produk ditemukan.
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -323,51 +314,41 @@ export default function PosPage() {
                     key={item.id}
                     onClick={() => addToCart(item)}
                     disabled={isOutOfStock || remainingAvailable <= 0}
-                    className={`relative flex flex-col justify-between rounded-2xl border p-4 text-left transition-all ${
+                    className={`relative flex flex-col justify-between rounded-xl border p-3.5 text-left transition-all ${
                       isOutOfStock || remainingAvailable <= 0
-                        ? "cursor-not-allowed border-slate-200 bg-slate-100/60 opacity-60 dark:border-slate-800 dark:bg-slate-900/40"
-                        : "cursor-pointer border-slate-200 bg-white shadow-xs hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-700"
+                        ? "cursor-not-allowed border-zinc-200/70 bg-zinc-50 opacity-55"
+                        : "cursor-pointer border-zinc-200/80 bg-white hover:border-indigo-300 hover:shadow-xs"
                     }`}
                   >
                     <div>
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold capitalize text-slate-900 dark:text-white">
-                          {item.type.typeName}
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="truncate text-xs font-semibold text-zinc-900">
+                          {item.name || item.type.typeName}
                         </span>
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-black ${
-                            item.grade.gradeName === "A"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                              : item.grade.gradeName === "B"
-                              ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                              : "bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300"
-                          }`}
-                        >
-                          Grade {item.grade.gradeName}
-                        </span>
+                        <GradeBadge gradeName={item.grade.gradeName} />
                       </div>
-                      <div className="mt-2 text-base font-extrabold text-indigo-600 dark:text-indigo-400">
+                      <div className="tabular-nums mt-2 text-sm font-semibold text-indigo-600">
                         {formatCurrency(item.price)}
                       </div>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] dark:border-slate-800">
-                      <span className="text-slate-400">Tersedia:</span>
+                    <div className="mt-3 flex items-center justify-between border-t border-zinc-100 pt-2 text-[11px]">
+                      <span className="text-zinc-400">Stok</span>
                       <span
-                        className={`font-bold ${
+                        className={`tabular-nums font-medium ${
                           isOutOfStock
-                            ? "text-rose-600 dark:text-rose-400"
+                            ? "text-rose-600"
                             : item.stock <= 5
-                            ? "text-amber-600 dark:text-amber-400"
-                            : "text-slate-700 dark:text-slate-300"
+                            ? "text-amber-600"
+                            : "text-zinc-700"
                         }`}
                       >
-                        {isOutOfStock ? "HABIS (0)" : `${item.stock} pcs`}
+                        {isOutOfStock ? "Habis" : `${item.stock} pcs`}
                       </span>
                     </div>
 
                     {inCartItem && (
-                      <span className="absolute -top-2 -right-2 flex h-6 w-6 items-center justify-center rounded-full bg-indigo-600 text-xs font-bold text-white shadow-sm">
+                      <span className="tabular-nums absolute -top-2 -right-2 flex h-5 w-5 items-center justify-center rounded-full bg-indigo-600 text-[11px] font-semibold text-white">
                         {inCartItem.qty}
                       </span>
                     )}
@@ -378,35 +359,33 @@ export default function PosPage() {
           )}
         </div>
 
-        {/* Right: Cart & Checkout (5 cols) */}
         <div className="lg:col-span-5">
-          <div className="sticky top-20 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
+          <div className="sticky top-6 rounded-xl border border-zinc-200/80 bg-white p-4 sm:p-5">
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <div className="flex items-center gap-2">
-                <ShoppingCart className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-                <h2 className="font-bold text-slate-900 dark:text-white">
+                <ShoppingCart className="h-4 w-4 text-indigo-600" />
+                <h2 className="text-sm font-semibold text-zinc-900">
                   Keranjang Kasir
                 </h2>
-                <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                <span className="tabular-nums rounded-full bg-zinc-100 px-2 py-0.5 text-[11px] font-medium text-zinc-700">
                   {totalCartUnits} pcs
                 </span>
               </div>
               {cart.length > 0 && (
                 <button
                   onClick={clearCart}
-                  className="flex items-center gap-1 text-xs text-rose-600 hover:text-rose-700"
+                  className="flex items-center gap-1 text-xs font-medium text-rose-600 hover:text-rose-700"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <RotateCcw className="h-3 w-3" />
                   Kosongkan
                 </button>
               )}
             </div>
 
-            {/* Cart Items List */}
-            <div className="my-4 max-h-[360px] space-y-3 overflow-y-auto pr-1">
+            <div className="my-3 max-h-72 space-y-2 overflow-y-auto pr-1">
               {cart.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  Keranjang masih kosong. Klik pilihan pakaian di sebelah kiri untuk menambahkan.
+                <div className="py-10 text-center text-xs text-zinc-400">
+                  Keranjang masih kosong. Klik produk di sebelah kiri untuk menambahkan.
                 </div>
               ) : (
                 cart.map((ci) => {
@@ -416,55 +395,46 @@ export default function PosPage() {
                   return (
                     <div
                       key={ci.item.id}
-                      className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+                      className="flex items-center justify-between rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5"
                     >
-                      <div className="flex-1 pr-2">
+                      <div className="min-w-0 flex-1 pr-2">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold capitalize text-slate-900 dark:text-white">
-                            {ci.item.type.typeName}
+                          <span className="truncate text-xs font-medium text-zinc-900">
+                            {ci.item.name || ci.item.type.typeName}
                           </span>
-                          <span className="rounded bg-slate-200 px-1 py-0.2 text-[10px] font-semibold dark:bg-slate-700">
-                            Gr. {ci.item.grade.gradeName}
-                          </span>
+                          <GradeBadge gradeName={ci.item.grade.gradeName} />
                         </div>
-                        <div className="text-xs text-slate-500">
+                        <div className="tabular-nums mt-0.5 text-[11px] text-zinc-500">
                           {formatCurrency(ci.item.price)} &times; {ci.qty}
                         </div>
-                        {isMaxStockReached && (
-                          <span className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
-                            (Maks. stok tercapai)
-                          </span>
-                        )}
                       </div>
 
-                      {/* Quantity Controls with strict block */}
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <button
                           onClick={() => updateCartQty(ci.item.id, ci.qty - 1)}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          className="flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100"
                         >
                           <Minus className="h-3 w-3" />
                         </button>
-                        <span className="w-7 text-center text-xs font-extrabold text-slate-900 dark:text-white">
+                        <span className="tabular-nums w-6 text-center text-xs font-semibold text-zinc-900">
                           {ci.qty}
                         </span>
                         <button
                           onClick={() => updateCartQty(ci.item.id, ci.qty + 1)}
                           disabled={isMaxStockReached}
-                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                          className="flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 disabled:opacity-40"
                         >
                           <Plus className="h-3 w-3" />
                         </button>
-
                         <button
                           onClick={() => removeFromCart(ci.item.id)}
-                          className="ml-1 text-slate-400 hover:text-rose-600"
+                          className="ml-1 text-zinc-400 hover:text-rose-600"
                         >
-                          <Trash2 className="h-4 w-4" />
+                          <Trash2 className="h-3.5 w-3.5" />
                         </button>
                       </div>
 
-                      <div className="w-24 text-right text-xs font-extrabold text-slate-900 dark:text-white">
+                      <div className="tabular-nums w-20 text-right text-xs font-semibold text-zinc-900">
                         {formatCurrency(itemSubtotal)}
                       </div>
                     </div>
@@ -473,13 +443,12 @@ export default function PosPage() {
               )}
             </div>
 
-            {/* Total & Checkout */}
-            <div className="border-t border-slate-100 pt-4 dark:border-slate-800">
+            <div className="border-t border-zinc-100 pt-3">
               <div className="flex items-baseline justify-between">
-                <span className="text-xs font-semibold text-slate-500 uppercase dark:text-slate-400">
+                <span className="text-xs font-medium text-zinc-500">
                   Total Pembayaran
                 </span>
-                <span className="text-2xl font-black text-indigo-600 dark:text-indigo-400">
+                <span className="tabular-nums text-xl font-semibold text-zinc-900">
                   {formatCurrency(cartTotal)}
                 </span>
               </div>
@@ -487,83 +456,85 @@ export default function PosPage() {
               <button
                 onClick={handleCheckout}
                 disabled={cart.length === 0 || isSubmitting}
-                className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 py-3.5 text-sm font-bold text-white shadow-md shadow-indigo-200 transition-all hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none dark:shadow-none dark:disabled:bg-slate-800"
+                className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400"
               >
-                {isSubmitting ? (
-                  <span>Memproses Transaksi...</span>
-                ) : (
-                  <>
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>Selesaikan Transaksi ({formatCurrency(cartTotal)})</span>
-                  </>
-                )}
+                <CheckCircle2 className="h-4 w-4" />
+                {isSubmitting
+                  ? "Memproses Transaksi..."
+                  : `Selesaikan Transaksi (${formatCurrency(cartTotal)})`}
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Printable Receipt Modal */}
+      {/* Receipt Modal */}
       {receiptSale && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="text-center">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-400">
-                <CheckCircle2 className="h-6 w-6" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-6 shadow-xl">
+            <div className="no-print text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                <CheckCircle2 className="h-5 w-5" />
               </div>
-              <h3 className="mt-3 text-lg font-bold text-slate-900 dark:text-white">
-                Transaksi Berhasil!
+              <h3 className="mt-2.5 text-base font-semibold text-zinc-900">
+                Transaksi Berhasil
               </h3>
-              <p className="text-xs text-slate-500">
-                Nomor Struk: #{receiptSale.id} &bull; {formatDate(receiptSale.soldAt)}
+              <p className="text-xs text-zinc-500">
+                {receiptSale.receiptNo || `#${receiptSale.id}`} &bull;{" "}
+                {formatDate(receiptSale.soldAt)}
               </p>
             </div>
 
-            <div className="my-5 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-800/40 dark:text-slate-300">
-              <div className="text-center font-bold tracking-wider text-slate-900 uppercase dark:text-white">
-                THRIFT INVENTORY SHOP
+            <div className="my-4 rounded-xl border border-dashed border-zinc-200 bg-zinc-50/70 p-4 font-mono text-xs text-zinc-700">
+              <div className="text-center font-bold tracking-wider text-zinc-900 uppercase">
+                THRIFT CND STORE
               </div>
-              <div className="mt-2 border-b border-dashed border-slate-200 pb-2 text-[10px] text-slate-400 dark:border-slate-700">
-                Snapshot Harga Saat Transaksi (price_at_sale)
+              <div className="mt-1 border-b border-dashed border-zinc-200 pb-2 text-center text-[10px] text-zinc-500">
+                {receiptSale.receiptNo || `#${receiptSale.id}`} &bull;{" "}
+                {formatDate(receiptSale.soldAt)}
               </div>
 
               <div className="my-3 space-y-2">
                 {receiptSale.salesDetails.map((detail) => (
                   <div key={detail.id} className="flex justify-between">
                     <div>
-                      <div className="capitalize">
-                        {detail.item.type.typeName} (Gr. {detail.item.grade.gradeName})
+                      <div>
+                        {detail.item.name || detail.item.type.typeName} ({detail.item.grade.gradeName})
                       </div>
-                      <div className="text-[10px] text-slate-500">
+                      <div className="tabular-nums text-[10px] text-zinc-500">
                         {detail.qty} x {formatCurrency(detail.priceAtSale)}
                       </div>
                     </div>
-                    <div className="font-bold">{formatCurrency(detail.subtotal)}</div>
+                    <div className="tabular-nums font-semibold">
+                      {formatCurrency(detail.subtotal)}
+                    </div>
                   </div>
                 ))}
               </div>
 
-              <div className="border-t border-dashed border-slate-200 pt-2 dark:border-slate-700">
-                <div className="flex justify-between text-sm font-bold text-slate-900 dark:text-white">
-                  <span>TOTAL:</span>
-                  <span>{formatCurrency(receiptSale.total)}</span>
+              <div className="border-t border-dashed border-zinc-200 pt-2">
+                <div className="flex justify-between text-sm font-bold text-zinc-900">
+                  <span>TOTAL</span>
+                  <span className="tabular-nums">
+                    {formatCurrency(receiptSale.total)}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="flex gap-2">
+            <div className="no-print flex gap-2">
               <button
                 onClick={() => window.print()}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white text-xs font-medium text-zinc-700 hover:bg-zinc-50"
               >
-                <Printer className="h-4 w-4" />
+                <Printer className="h-3.5 w-3.5" />
                 Cetak Struk
               </button>
               <button
                 onClick={() => setReceiptSale(null)}
-                className="flex-1 rounded-xl bg-indigo-600 py-2.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="h-9 flex-1 rounded-lg bg-zinc-900 text-xs font-medium text-white hover:bg-zinc-800"
               >
-                Tutup & Transaksi Baru
+                Transaksi Baru
               </button>
             </div>
           </div>
