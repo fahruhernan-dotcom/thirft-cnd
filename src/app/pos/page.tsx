@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import {
   ShoppingCart,
   Trash2,
@@ -11,6 +11,11 @@ import {
   Printer,
   RotateCcw,
   Search,
+  ScanBarcode,
+  Banknote,
+  QrCode,
+  ArrowRightLeft,
+  CreditCard,
 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { GradeBadge } from "@/components/ui/Badge";
@@ -39,7 +44,7 @@ interface CompletedSale {
   receiptNo: string | null;
   soldAt: string;
   total: number;
-  paymentMethod: string;
+  paymentMethod: "cash" | "qris" | "transfer" | "debit";
   paidAmount: number;
   changeAmount: number;
   salesDetails: {
@@ -49,10 +54,35 @@ interface CompletedSale {
     subtotal: number;
     item: {
       name?: string | null;
+      sku?: string | null;
       type: { typeName: string };
       grade: { gradeName: string };
     };
   }[];
+}
+
+const PAYMENT_METHODS: {
+  id: "cash" | "qris" | "transfer" | "debit";
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+}[] = [
+  { id: "cash", label: "Tunai", icon: Banknote },
+  { id: "qris", label: "QRIS", icon: QrCode },
+  { id: "transfer", label: "Transfer", icon: ArrowRightLeft },
+  { id: "debit", label: "Debit", icon: CreditCard },
+];
+
+function paymentMethodLabel(method: string): string {
+  switch (method) {
+    case "qris":
+      return "QRIS";
+    case "transfer":
+      return "Transfer Bank";
+    case "debit":
+      return "Kartu Debit";
+    default:
+      return "Tunai";
+  }
 }
 
 export default function PosPage() {
@@ -60,7 +90,15 @@ export default function PosPage() {
   const [loading, setLoading] = useState(true);
   const [selectedType, setSelectedType] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
+  const [barcodeInput, setBarcodeInput] = useState("");
+  const barcodeRef = useRef<HTMLInputElement | null>(null);
+
   const [cart, setCart] = useState<CartItem[]>([]);
+  const [paymentMethod, setPaymentMethod] = useState<
+    "cash" | "qris" | "transfer" | "debit"
+  >("cash");
+  const [paidAmountInput, setPaidAmountInput] = useState<string>("");
+
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [alertMessage, setAlertMessage] = useState<{
     type: "error" | "success";
@@ -138,6 +176,43 @@ export default function PosPage() {
     });
   };
 
+  const handleBarcodeScanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const code = barcodeInput.trim().toLowerCase();
+    if (!code) return;
+
+    const matched = items.find(
+      (i) =>
+        (i.barcode && i.barcode.toLowerCase() === code) ||
+        (i.sku && i.sku.toLowerCase() === code)
+    );
+
+    if (!matched) {
+      setAlertMessage({
+        type: "error",
+        text: `Barcode atau SKU "${barcodeInput.trim()}" tidak ditemukan di katalog.`,
+      });
+      setBarcodeInput("");
+      return;
+    }
+
+    if (matched.stock <= 0) {
+      setAlertMessage({
+        type: "error",
+        text: `Produk "${matched.name || matched.type.typeName}" (${matched.sku || matched.barcode}) stoknya habis.`,
+      });
+      setBarcodeInput("");
+      return;
+    }
+
+    addToCart(matched);
+    setAlertMessage({
+      type: "success",
+      text: `Scan berhasil: ${matched.name || matched.type.typeName} (${matched.sku || matched.barcode}) ditambahkan ke keranjang.`,
+    });
+    setBarcodeInput("");
+  };
+
   const updateCartQty = (itemId: number, newQty: number) => {
     setAlertMessage(null);
     const item = items.find((i) => i.id === itemId);
@@ -167,6 +242,7 @@ export default function PosPage() {
 
   const clearCart = () => {
     setCart([]);
+    setPaidAmountInput("");
     setAlertMessage(null);
   };
 
@@ -180,8 +256,21 @@ export default function PosPage() {
     [cart]
   );
 
+  // Payment & change calculation
+  const effectivePaidAmount = useMemo(() => {
+    if (paymentMethod !== "cash") return cartTotal;
+    const parsed = parseFloat(paidAmountInput);
+    return isNaN(parsed) ? 0 : Math.max(0, parsed);
+  }, [paymentMethod, paidAmountInput, cartTotal]);
+
+  const changeAmount = effectivePaidAmount - cartTotal;
+  const isCashInsufficient =
+    paymentMethod === "cash" &&
+    cart.length > 0 &&
+    (paidAmountInput.trim() === "" || effectivePaidAmount < cartTotal);
+
   const handleCheckout = async () => {
-    if (cart.length === 0) return;
+    if (cart.length === 0 || isCashInsufficient) return;
     setAlertMessage(null);
 
     try {
@@ -194,8 +283,8 @@ export default function PosPage() {
             itemId: ci.item.id,
             qty: ci.qty,
           })),
-          paymentMethod: "cash",
-          paidAmount: cartTotal,
+          paymentMethod,
+          paidAmount: effectivePaidAmount,
         }),
       });
 
@@ -206,6 +295,7 @@ export default function PosPage() {
 
       setReceiptSale(json.sale);
       setCart([]);
+      setPaidAmountInput("");
       fetchItems();
       setAlertMessage({
         type: "success",
@@ -221,13 +311,39 @@ export default function PosPage() {
 
   return (
     <div className="space-y-5">
-      <div className="no-print border-b border-zinc-100 pb-5">
-        <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
-          Kasir Penjualan (POS)
-        </h1>
-        <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm">
-          Pilih pakaian dari katalog untuk mencatat transaksi penjualan.
-        </p>
+      <div className="no-print flex flex-col gap-3 border-b border-zinc-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
+            Kasir Penjualan (POS)
+          </h1>
+          <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm">
+            Scan barcode atau pilih pakaian, lalu catat pembayaran dan kembalian.
+          </p>
+        </div>
+
+        {/* Barcode Scanner Input */}
+        <form
+          onSubmit={handleBarcodeScanSubmit}
+          className="flex w-full items-center gap-2 sm:w-80"
+        >
+          <div className="relative flex-1">
+            <ScanBarcode className="absolute top-2.5 left-3 h-4 w-4 text-indigo-500" />
+            <input
+              ref={barcodeRef}
+              type="text"
+              value={barcodeInput}
+              onChange={(e) => setBarcodeInput(e.target.value)}
+              placeholder="Scan barcode / ketik SKU + Enter..."
+              className="h-9 w-full rounded-lg border border-indigo-200 bg-indigo-50/40 pr-3 pl-9 font-mono text-xs text-zinc-900 placeholder-zinc-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            className="h-9 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+          >
+            Scan
+          </button>
+        </form>
       </div>
 
       {alertMessage && (
@@ -254,6 +370,7 @@ export default function PosPage() {
       )}
 
       <div className="no-print grid grid-cols-1 gap-5 lg:grid-cols-12">
+        {/* Left Catalog */}
         <div className="space-y-4 lg:col-span-7">
           <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
             <div className="relative flex-1">
@@ -321,12 +438,25 @@ export default function PosPage() {
                     }`}
                   >
                     <div>
+                      {item.imageUrl && (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={item.imageUrl}
+                          alt={item.name || item.type.typeName}
+                          className="mb-2 h-24 w-full rounded-lg border border-zinc-100 object-cover"
+                        />
+                      )}
                       <div className="flex items-start justify-between gap-1.5">
                         <span className="truncate text-xs font-semibold text-zinc-900">
                           {item.name || item.type.typeName}
                         </span>
                         <GradeBadge gradeName={item.grade.gradeName} />
                       </div>
+                      {item.sku && (
+                        <div className="mt-0.5 font-mono text-[10px] text-zinc-400">
+                          {item.sku}
+                        </div>
+                      )}
                       <div className="tabular-nums mt-2 text-sm font-semibold text-indigo-600">
                         {formatCurrency(item.price)}
                       </div>
@@ -359,6 +489,7 @@ export default function PosPage() {
           )}
         </div>
 
+        {/* Right Cart & Payment */}
         <div className="lg:col-span-5">
           <div className="sticky top-6 rounded-xl border border-zinc-200/80 bg-white p-4 sm:p-5">
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
@@ -382,10 +513,10 @@ export default function PosPage() {
               )}
             </div>
 
-            <div className="my-3 max-h-72 space-y-2 overflow-y-auto pr-1">
+            <div className="my-3 max-h-60 space-y-2 overflow-y-auto pr-1">
               {cart.length === 0 ? (
                 <div className="py-10 text-center text-xs text-zinc-400">
-                  Keranjang masih kosong. Klik produk di sebelah kiri untuk menambahkan.
+                  Keranjang masih kosong. Scan barcode atau klik produk di sebelah kiri.
                 </div>
               ) : (
                 cart.map((ci) => {
@@ -443,7 +574,8 @@ export default function PosPage() {
               )}
             </div>
 
-            <div className="border-t border-zinc-100 pt-3">
+            {/* Payment & Change Calculation */}
+            <div className="space-y-3 border-t border-zinc-100 pt-3">
               <div className="flex items-baseline justify-between">
                 <span className="text-xs font-medium text-zinc-500">
                   Total Pembayaran
@@ -453,10 +585,111 @@ export default function PosPage() {
                 </span>
               </div>
 
+              {/* Payment Method */}
+              <div>
+                <div className="mb-1.5 text-[11px] font-medium text-zinc-500">
+                  Metode Pembayaran
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {PAYMENT_METHODS.map((pm) => {
+                    const Icon = pm.icon;
+                    const active = paymentMethod === pm.id;
+                    return (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        onClick={() => {
+                          setPaymentMethod(pm.id);
+                          if (pm.id !== "cash") {
+                            setPaidAmountInput(String(cartTotal));
+                          }
+                        }}
+                        className={`flex flex-col items-center justify-center gap-1 rounded-lg border py-2 text-[11px] font-medium transition-colors ${
+                          active
+                            ? "border-indigo-600 bg-indigo-50 text-indigo-700"
+                            : "border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50"
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {pm.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Cash Input & Quick Amounts */}
+              {paymentMethod === "cash" && (
+                <div className="space-y-2 rounded-xl border border-zinc-200/80 bg-zinc-50/60 p-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-zinc-700">
+                      Uang Dibayar Customer (Rp)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={cartTotal <= 0}
+                      onClick={() => setPaidAmountInput(String(cartTotal))}
+                      className="text-[11px] font-medium text-indigo-600 hover:text-indigo-700 disabled:opacity-40"
+                    >
+                      Uang Pas
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1000"
+                    value={paidAmountInput}
+                    onChange={(e) => setPaidAmountInput(e.target.value)}
+                    placeholder="Masukkan nominal bayar..."
+                    className="tabular-nums h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm font-semibold text-zinc-900 focus:border-indigo-500 focus:outline-none"
+                  />
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: "Uang Pas", val: cartTotal },
+                      { label: "Rp 50rb", val: 50000 },
+                      { label: "Rp 100rb", val: 100000 },
+                      { label: "Rp 200rb", val: 200000 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={cartTotal <= 0}
+                        onClick={() => setPaidAmountInput(String(preset.val))}
+                        className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Change / Insufficient Banner */}
+              {cart.length > 0 && (
+                <div
+                  className={`flex items-center justify-between rounded-lg px-3 py-2 text-xs font-medium ${
+                    isCashInsufficient
+                      ? "bg-rose-50 text-rose-700"
+                      : "bg-emerald-50 text-emerald-700"
+                  }`}
+                >
+                  <span>
+                    {isCashInsufficient ? "Pembayaran Kurang" : "Kembalian"}
+                  </span>
+                  <span className="tabular-nums font-semibold">
+                    {isCashInsufficient
+                      ? `Kurang ${formatCurrency(Math.abs(changeAmount))}`
+                      : changeAmount === 0
+                      ? "Uang Pas (Rp 0)"
+                      : formatCurrency(changeAmount)}
+                  </span>
+                </div>
+              )}
+
               <button
                 onClick={handleCheckout}
-                disabled={cart.length === 0 || isSubmitting}
-                className="mt-3 flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400"
+                disabled={cart.length === 0 || isSubmitting || isCashInsufficient}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:bg-zinc-200 disabled:text-zinc-400"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {isSubmitting
@@ -512,11 +745,29 @@ export default function PosPage() {
                 ))}
               </div>
 
-              <div className="border-t border-dashed border-zinc-200 pt-2">
+              <div className="space-y-1 border-t border-dashed border-zinc-200 pt-2">
+                <div className="flex justify-between text-xs">
+                  <span>Metode Bayar</span>
+                  <span className="font-semibold">
+                    {paymentMethodLabel(receiptSale.paymentMethod)}
+                  </span>
+                </div>
                 <div className="flex justify-between text-sm font-bold text-zinc-900">
                   <span>TOTAL</span>
                   <span className="tabular-nums">
                     {formatCurrency(receiptSale.total)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span>Uang Dibayar</span>
+                  <span className="tabular-nums">
+                    {formatCurrency(receiptSale.paidAmount)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs font-semibold text-zinc-900">
+                  <span>Kembalian</span>
+                  <span className="tabular-nums">
+                    {formatCurrency(receiptSale.changeAmount)}
                   </span>
                 </div>
               </div>
