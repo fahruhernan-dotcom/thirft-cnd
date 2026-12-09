@@ -9,11 +9,13 @@ import {
   AlertTriangle,
   ClipboardCheck,
   PlusCircle,
-  ArrowRight,
   RefreshCw,
   CheckCircle2,
+  ScanBarcode,
+  Wallet,
 } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { GradeBadge, StockStatusBadge } from "@/components/ui/Badge";
 
 interface DashboardData {
   metrics: {
@@ -27,13 +29,15 @@ interface DashboardData {
     lastStockCheck: {
       id: number;
       checkedAt: string;
-      checkedBy: string;
+      checkedBy: string | null;
       discrepancyCount: number;
       totalItemsAudited: number;
     } | null;
   };
   lowStockItems: {
     id: number;
+    name: string | null;
+    sku: string | null;
     price: number;
     stock: number;
     type: { typeName: string };
@@ -41,13 +45,16 @@ interface DashboardData {
   }[];
   recentSales: {
     id: number;
+    receiptNo: string | null;
     soldAt: string;
     total: number;
+    paymentMethod: string;
     salesDetails: {
       id: number;
       qty: number;
       priceAtSale: number;
-      item: {
+      item?: {
+        name?: string | null;
         type: { typeName: string };
         grade: { gradeName: string };
       };
@@ -59,9 +66,9 @@ export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const fetchDashboard = async () => {
+  const fetchDashboard = async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const res = await fetch("/api/dashboard");
       const json = await res.json();
       if (res.ok) {
@@ -75,36 +82,48 @@ export default function DashboardPage() {
   };
 
   useEffect(() => {
-    fetchDashboard();
+    let active = true;
+    fetch("/api/dashboard")
+      .then((res) => res.json().then((json) => ({ ok: res.ok, json })))
+      .then(({ ok, json }) => {
+        if (active && ok) setData(json);
+      })
+      .catch((err) => console.error("Dashboard error:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   return (
-    <div className="space-y-8">
-      {/* Welcome & Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex flex-col gap-3 border-b border-zinc-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-            Dashboard Inventaris & Kasir
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
+            Ringkasan Operasional Toko
           </h1>
-          <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-            Pemantauan stok real-time, register penjualan pakaian thrift, dan audit fisik.
+          <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm">
+            Pemantauan stok pakaian, penjualan kasir harian, dan status audit fisik.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <button
-            onClick={fetchDashboard}
+            onClick={() => void fetchDashboard()}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-50 disabled:opacity-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
             Segarkan
           </button>
           <Link
             href="/pos"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 text-xs font-medium text-white shadow-2xs hover:bg-zinc-800"
           >
-            <ShoppingCart className="h-4 w-4" />
+            <ShoppingCart className="h-3.5 w-3.5" />
             Buka Kasir POS
           </Link>
         </div>
@@ -112,144 +131,145 @@ export default function DashboardPage() {
 
       {/* Metrics Row */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {/* Card 1: Total Stock */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+            <span className="text-xs font-medium text-zinc-500">
               Total Fisik Pakaian
             </span>
-            <div className="rounded-xl bg-blue-50 p-2.5 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
-              <Boxes className="h-5 w-5" />
+            <div className="rounded-lg bg-zinc-100 p-2 text-zinc-600">
+              <Boxes className="h-4 w-4" />
             </div>
           </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-slate-900 dark:text-white">
-              {loading ? "..." : (data?.metrics.totalStock ?? 0)}
+          <div className="mt-3 flex items-baseline gap-1.5">
+            <span className="tabular-nums text-2xl font-semibold tracking-tight text-zinc-900">
+              {loading ? "..." : data?.metrics.totalStock ?? 0}
             </span>
-            <span className="text-sm font-medium text-slate-500">pcs</span>
+            <span className="text-xs text-zinc-500">pcs</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            Dari {data?.metrics.totalItemsCount ?? 0} kombinasi jenis & grade
+          <div className="mt-1.5 text-xs text-zinc-400">
+            Dari {data?.metrics.totalItemsCount ?? 0} item katalog aktif
           </div>
         </div>
 
-        {/* Card 2: Inventory Valuation */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-              Valuasi Nilai Stok
+            <span className="text-xs font-medium text-zinc-500">
+              Estimasi Nilai Jual Stok
             </span>
-            <div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-600 dark:bg-emerald-950/60 dark:text-emerald-400">
-              <TrendingUp className="h-5 w-5" />
+            <div className="rounded-lg bg-emerald-50 p-2 text-emerald-600">
+              <TrendingUp className="h-4 w-4" />
             </div>
           </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
-              {loading ? "..." : formatCurrency(data?.metrics.totalValuation ?? 0)}
+          <div className="mt-3">
+            <span className="tabular-nums text-2xl font-semibold tracking-tight text-zinc-900">
+              {loading
+                ? "..."
+                : formatCurrency(data?.metrics.totalValuation ?? 0)}
             </span>
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            Estimasi omzet nilai jual barang tersedia
+          <div className="mt-1.5 text-xs text-zinc-400">
+            Potensi omzet seluruh barang tersedia
           </div>
         </div>
 
-        {/* Card 3: Today's Sales */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
+            <span className="text-xs font-medium text-zinc-500">
               Penjualan Hari Ini
             </span>
-            <div className="rounded-xl bg-violet-50 p-2.5 text-violet-600 dark:bg-violet-950/60 dark:text-violet-400">
-              <ShoppingCart className="h-5 w-5" />
+            <div className="rounded-lg bg-indigo-50 p-2 text-indigo-600">
+              <ShoppingCart className="h-4 w-4" />
             </div>
           </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-2xl font-extrabold text-slate-900 dark:text-white">
+          <div className="mt-3">
+            <span className="tabular-nums text-2xl font-semibold tracking-tight text-zinc-900">
               {loading ? "..." : formatCurrency(data?.metrics.todayRevenue ?? 0)}
             </span>
           </div>
-          <div className="mt-2 text-xs text-slate-500">
+          <div className="mt-1.5 text-xs text-zinc-400">
             {data?.metrics.todayOrdersCount ?? 0} transaksi berhasil hari ini
           </div>
         </div>
 
-        {/* Card 4: Stock Opname & Low stock */}
-        <div className="relative overflow-hidden rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-4">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold tracking-wider text-slate-500 uppercase dark:text-slate-400">
-              Audit & Stok Kritis
+            <span className="text-xs font-medium text-zinc-500">
+              Stok Kritis &amp; Audit
             </span>
-            <div className="rounded-xl bg-amber-50 p-2.5 text-amber-600 dark:bg-amber-950/60 dark:text-amber-400">
-              <ClipboardCheck className="h-5 w-5" />
+            <div className="rounded-lg bg-amber-50 p-2 text-amber-600">
+              <ClipboardCheck className="h-4 w-4" />
             </div>
           </div>
-          <div className="mt-4 flex items-baseline gap-2">
-            <span className="text-3xl font-extrabold text-amber-600 dark:text-amber-400">
-              {loading ? "..." : (data?.metrics.lowStockCount ?? 0)}
+          <div className="mt-3 flex items-baseline gap-1.5">
+            <span className="tabular-nums text-2xl font-semibold tracking-tight text-amber-600">
+              {loading ? "..." : data?.metrics.lowStockCount ?? 0}
             </span>
-            <span className="text-sm font-medium text-slate-500">kategori menipis</span>
+            <span className="text-xs text-zinc-500">item menipis</span>
           </div>
-          <div className="mt-2 text-xs text-slate-500">
-            {data?.metrics.lastStockCheck ? (
-              <span>
-                Audit terakhir: {formatDate(data.metrics.lastStockCheck.checkedAt)}
-              </span>
-            ) : (
-              "Belum ada riwayat audit fisik"
-            )}
+          <div className="mt-1.5 truncate text-xs text-zinc-400">
+            {data?.metrics.lastStockCheck
+              ? `Audit terakhir: ${formatDate(data.metrics.lastStockCheck.checkedAt)}`
+              : "Belum ada riwayat audit fisik"}
           </div>
         </div>
       </div>
 
-      {/* Quick Action Banner */}
-      <div className="rounded-2xl border border-indigo-100 bg-gradient-to-r from-indigo-500 via-indigo-600 to-purple-600 p-6 text-white shadow-sm">
-        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-          <div>
-            <h2 className="text-lg font-bold">Aksi Cepat Manajemen Pakaian</h2>
-            <p className="mt-1 text-sm text-indigo-100">
-              Pilih tindakan langsung untuk mempercepat alur kerja kasir dan gudang thrift shop.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <Link
-              href="/pos"
-              className="inline-flex items-center gap-2 rounded-xl bg-white px-4 py-2.5 text-xs font-bold text-indigo-700 shadow-sm hover:bg-indigo-50"
-            >
-              <ShoppingCart className="h-4 w-4" />
-              Transaksi Kasir
-            </Link>
-            <Link
-              href="/inventory"
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-700/80 px-4 py-2.5 text-xs font-bold text-white backdrop-blur hover:bg-indigo-700"
-            >
-              <PlusCircle className="h-4 w-4" />
-              Input Stok Baru
-            </Link>
-            <Link
-              href="/stock-check"
-              className="inline-flex items-center gap-2 rounded-xl bg-indigo-700/80 px-4 py-2.5 text-xs font-bold text-white backdrop-blur hover:bg-indigo-700"
-            >
-              <ClipboardCheck className="h-4 w-4" />
-              Stock Opname Fisik
-            </Link>
-          </div>
+      {/* Quick Actions Strip */}
+      <div className="flex flex-col gap-3 rounded-xl border border-zinc-200/80 bg-zinc-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-zinc-900">
+            Aksi Cepat Operasional
+          </h2>
+          <p className="text-xs text-zinc-500">
+            Akses alur kerja utama toko dari satu tempat.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/pos"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-700"
+          >
+            <ShoppingCart className="h-3.5 w-3.5" />
+            Transaksi Kasir
+          </Link>
+          <Link
+            href="/inventory"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            <PlusCircle className="h-3.5 w-3.5 text-zinc-500" />
+            Buka Bal / Stok
+          </Link>
+          <Link
+            href="/barcodes"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            <ScanBarcode className="h-3.5 w-3.5 text-zinc-500" />
+            Barcode Massal
+          </Link>
+          <Link
+            href="/finance"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
+          >
+            <Wallet className="h-3.5 w-3.5 text-zinc-500" />
+            Keuangan &amp; Profit
+          </Link>
         </div>
       </div>
 
-      {/* Two Column Section: Low Stock Warning & Recent Sales */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        {/* Low Stock Alert Table */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between pb-4">
+      {/* Two Column Section */}
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Low Stock Table */}
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-5">
+          <div className="flex items-center justify-between pb-3">
             <div className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-amber-500" />
-              <h3 className="font-bold text-slate-900 dark:text-white">
+              <AlertTriangle className="h-4 w-4 text-amber-500" />
+              <h3 className="text-sm font-semibold text-zinc-900">
                 Peringatan Stok Menipis (&le; 5 pcs)
               </h3>
             </div>
             <Link
               href="/inventory"
-              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
             >
               Lihat Semua &rarr;
             </Link>
@@ -257,45 +277,40 @@ export default function DashboardPage() {
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 bg-slate-50/50 text-slate-500 dark:border-slate-800 dark:bg-slate-800/50 dark:text-slate-400">
+              <thead className="border-b border-zinc-100 text-zinc-400">
                 <tr>
-                  <th className="py-2.5 pr-4 font-semibold">Jenis Pakaian</th>
-                  <th className="py-2.5 px-3 font-semibold">Grade</th>
-                  <th className="py-2.5 px-3 font-semibold">Harga Jual</th>
-                  <th className="py-2.5 px-3 text-right font-semibold">Sisa Stok</th>
+                  <th className="py-2 pr-3 font-medium">Produk</th>
+                  <th className="px-2 py-2 font-medium">Grade</th>
+                  <th className="px-2 py-2 text-right font-medium">Harga Jual</th>
+                  <th className="py-2 pl-2 text-right font-medium">Sisa Stok</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              <tbody className="divide-y divide-zinc-100">
                 {data?.lowStockItems && data.lowStockItems.length > 0 ? (
-                  data.lowStockItems.slice(0, 5).map((item) => (
-                    <tr key={item.id} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/40">
-                      <td className="py-3 pr-4 font-medium capitalize text-slate-800 dark:text-slate-200">
-                        {item.type.typeName}
+                  data.lowStockItems.slice(0, 6).map((item) => (
+                    <tr key={item.id} className="hover:bg-zinc-50/70">
+                      <td className="py-2.5 pr-3 font-medium text-zinc-800">
+                        {item.name || item.type.typeName}
                       </td>
-                      <td className="py-3 px-3">
-                        <span className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                          Grade {item.grade.gradeName}
-                        </span>
+                      <td className="px-2 py-2.5">
+                        <GradeBadge gradeName={item.grade.gradeName} />
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                      <td className="tabular-nums px-2 py-2.5 text-right text-zinc-600">
                         {formatCurrency(item.price)}
                       </td>
-                      <td className="py-3 px-3 text-right">
-                        <span
-                          className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            item.stock === 0
-                              ? "bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-400"
-                              : "bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-400"
-                          }`}
-                        >
-                          {item.stock === 0 ? "Habis (0)" : `${item.stock} pcs`}
-                        </span>
+                      <td className="py-2.5 pl-2 text-right">
+                        <div className="inline-flex items-center gap-2">
+                          <span className="tabular-nums font-medium text-zinc-800">
+                            {item.stock} pcs
+                          </span>
+                          <StockStatusBadge stock={item.stock} />
+                        </div>
                       </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={4} className="py-8 text-center text-slate-400">
+                    <td colSpan={4} className="py-8 text-center text-zinc-400">
                       Semua stok dalam batas aman (&gt; 5 pcs)
                     </td>
                   </tr>
@@ -305,60 +320,63 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        {/* Recent Sales Activity */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between pb-4">
+        {/* Recent Sales */}
+        <div className="rounded-xl border border-zinc-200/80 bg-white p-5">
+          <div className="flex items-center justify-between pb-3">
             <div className="flex items-center gap-2">
-              <CheckCircle2 className="h-5 w-5 text-emerald-500" />
-              <h3 className="font-bold text-slate-900 dark:text-white">
+              <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+              <h3 className="text-sm font-semibold text-zinc-900">
                 Transaksi Kasir Terkini
               </h3>
             </div>
             <Link
               href="/pos"
-              className="text-xs font-semibold text-indigo-600 hover:text-indigo-700 dark:text-indigo-400"
+              className="text-xs font-medium text-indigo-600 hover:text-indigo-700"
             >
               Kasir Baru &rarr;
             </Link>
           </div>
 
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {data?.recentSales && data.recentSales.length > 0 ? (
               data.recentSales.map((sale) => (
                 <div
                   key={sale.id}
-                  className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50/50 p-3.5 transition-colors hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-800/40"
+                  className="flex items-center justify-between rounded-lg border border-zinc-100 bg-zinc-50/50 px-3.5 py-2.5 hover:bg-zinc-50"
                 >
-                  <div>
+                  <div className="min-w-0 pr-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-bold text-slate-900 dark:text-white">
-                        Order #{sale.id}
+                      <span className="text-xs font-semibold text-zinc-900">
+                        {sale.receiptNo || `#${sale.id}`}
                       </span>
-                      <span className="text-[11px] text-slate-400">
+                      <span className="rounded border border-zinc-200 bg-white px-1.5 py-0.5 text-[10px] font-medium uppercase text-zinc-500">
+                        {sale.paymentMethod}
+                      </span>
+                      <span className="text-[11px] text-zinc-400">
                         {formatDate(sale.soldAt)}
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    <p className="mt-1 truncate text-xs text-zinc-500">
                       {sale.salesDetails
                         .map(
                           (d) =>
-                            `${d.qty}x ${d.item.type.typeName} (${d.item.grade.gradeName})`
+                            `${d.qty}x ${d.item?.name || d.item?.type.typeName || "Produk"} (${d.item?.grade.gradeName || "-"})`
                         )
                         .join(", ")}
                     </p>
                   </div>
-                  <div className="text-right">
-                    <div className="text-sm font-extrabold text-slate-900 dark:text-white">
+                  <div className="shrink-0 text-right">
+                    <div className="tabular-nums text-sm font-semibold text-zinc-900">
                       {formatCurrency(sale.total)}
                     </div>
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                    <span className="text-[10px] font-medium text-emerald-600">
                       Lunas
                     </span>
                   </div>
                 </div>
               ))
             ) : (
-              <div className="py-8 text-center text-xs text-slate-400">
+              <div className="py-8 text-center text-xs text-zinc-400">
                 Belum ada transaksi penjualan yang tercatat.
               </div>
             )}

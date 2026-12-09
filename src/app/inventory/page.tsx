@@ -2,24 +2,37 @@
 
 import { useEffect, useState, useMemo } from "react";
 import {
-  Boxes,
   PlusCircle,
   Search,
-  Filter,
   CheckCircle2,
   AlertCircle,
-  Edit3,
-  Layers,
-  ArrowUpDown,
   RefreshCw,
   Plus,
+  Image as ImageIcon,
+  ScanBarcode,
+  PackageOpen,
+  History,
+  Boxes,
 } from "lucide-react";
-import { formatCurrency } from "@/lib/utils";
+import { formatCurrency, formatDate } from "@/lib/utils";
+import { Select } from "@/components/ui/Select";
+import { GradeBadge, StockStatusBadge } from "@/components/ui/Badge";
+import { BaleIntakeModal } from "@/components/BaleIntakeModal";
+import {
+  BarcodePrintSheet,
+  PrintableBarcodeItem,
+} from "@/components/BarcodePrintSheet";
+import { Printer } from "lucide-react";
 
 interface Item {
   id: number;
+  sku: string | null;
+  barcode: string | null;
   typeId: number;
   gradeId: number;
+  name: string | null;
+  imageUrl: string | null;
+  costPrice: number;
   price: number;
   stock: number;
   type: { id: number; typeName: string };
@@ -34,12 +47,39 @@ interface TypeEntity {
 interface GradeEntity {
   id: number;
   gradeName: string;
+  sortOrder?: number;
+  isDefault?: boolean;
+}
+
+interface BaleBatchHistory {
+  id: number;
+  batchCode: string;
+  typeId: number;
+  typeName: string;
+  baleCount: number;
+  costPerBale: number;
+  totalCost: number;
+  totalPcs: number;
+  avgUnitCost: number;
+  avgPcsPerBale: number;
+  estimatedRevenue: number;
+  estimatedProfit: number;
+  openedAt: string;
+  note: string | null;
+  sortItems: {
+    id: number;
+    gradeName: string;
+    qty: number;
+    sellingPrice: number;
+  }[];
 }
 
 export default function InventoryPage() {
+  const [activeTab, setActiveTab] = useState<"catalog" | "bales">("catalog");
   const [items, setItems] = useState<Item[]>([]);
   const [types, setTypes] = useState<TypeEntity[]>([]);
   const [grades, setGrades] = useState<GradeEntity[]>([]);
+  const [batches, setBatches] = useState<BaleBatchHistory[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Filters
@@ -47,10 +87,15 @@ export default function InventoryPage() {
   const [selectedType, setSelectedType] = useState<string>("all");
   const [selectedGrade, setSelectedGrade] = useState<string>("all");
 
-  // Dedicated Stock Intake Modal State
+  // Multi-Bale Stepper Modal
+  const [isBaleModalOpen, setIsBaleModalOpen] = useState(false);
+
+  // Quick Single Barcode Print Modal
+  const [printItems, setPrintItems] = useState<PrintableBarcodeItem[]>([]);
+
+  // Quick Add-only Stock Intake Modal State (for individual row quick +)
   const [isIntakeOpen, setIsIntakeOpen] = useState(false);
   const [selectedItemForIntake, setSelectedItemForIntake] = useState<Item | null>(null);
-  const [intakeMode, setIntakeMode] = useState<"add" | "set">("add");
   const [intakeQty, setIntakeQty] = useState<string>("10");
   const [intakePrice, setIntakePrice] = useState<string>("");
   const [intakeNote, setIntakeNote] = useState<string>("");
@@ -64,49 +109,86 @@ export default function InventoryPage() {
   const [newInitialStock, setNewInitialStock] = useState<string>("10");
   const [newItemLoading, setNewItemLoading] = useState(false);
 
-  // Toast / Status Message
   const [statusMsg, setStatusMsg] = useState<{
     type: "success" | "error";
     text: string;
   } | null>(null);
 
-  const fetchCatalog = async () => {
+  const fetchAll = async (showSpinner = true) => {
     try {
-      setLoading(true);
-      const res = await fetch("/api/items");
-      const json = await res.json();
-      if (res.ok) {
-        setItems(json.items || []);
-        setTypes(json.types || []);
-        setGrades(json.grades || []);
+      if (showSpinner) setLoading(true);
+      const [itemsRes, balesRes] = await Promise.all([
+        fetch("/api/items"),
+        fetch("/api/bale-intake"),
+      ]);
+      const itemsJson = await itemsRes.json();
+      const balesJson = await balesRes.json();
+
+      if (itemsRes.ok) {
+        setItems(itemsJson.items || []);
+        setTypes(itemsJson.types || []);
+        setGrades(itemsJson.grades || []);
+      }
+      if (balesRes.ok) {
+        setBatches(balesJson.batches || []);
       }
     } catch (err) {
-      console.error("Failed to load catalog:", err);
+      console.error("Failed to load inventory:", err);
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchCatalog();
+    let active = true;
+    Promise.all([
+      fetch("/api/items").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+      fetch("/api/bale-intake").then((res) =>
+        res.json().then((json) => ({ ok: res.ok, json }))
+      ),
+    ])
+      .then(([itemsRes, balesRes]) => {
+        if (!active) return;
+        if (itemsRes.ok) {
+          setItems(itemsRes.json.items || []);
+          setTypes(itemsRes.json.types || []);
+          setGrades(itemsRes.json.grades || []);
+        }
+        if (balesRes.ok) {
+          setBatches(balesRes.json.batches || []);
+        }
+      })
+      .catch((err) => console.error("Failed to load inventory:", err))
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
     return items.filter((item) => {
       const matchType =
         selectedType === "all" || item.type.typeName === selectedType;
       const matchGrade =
         selectedGrade === "all" || item.grade.gradeName === selectedGrade;
       const matchSearch =
-        item.type.typeName.toLowerCase().includes(search.toLowerCase()) ||
-        item.grade.gradeName.toLowerCase().includes(search.toLowerCase());
+        !q ||
+        item.type.typeName.toLowerCase().includes(q) ||
+        item.grade.gradeName.toLowerCase().includes(q) ||
+        (item.name && item.name.toLowerCase().includes(q)) ||
+        (item.sku && item.sku.toLowerCase().includes(q)) ||
+        (item.barcode && item.barcode.toLowerCase().includes(q));
       return matchType && matchGrade && matchSearch;
     });
   }, [items, selectedType, selectedGrade, search]);
 
   const openIntakeForm = (item: Item) => {
     setSelectedItemForIntake(item);
-    setIntakeMode("add");
     setIntakeQty("10");
     setIntakePrice(item.price.toString());
     setIntakeNote("");
@@ -118,10 +200,10 @@ export default function InventoryPage() {
     if (!selectedItemForIntake) return;
 
     const qtyNum = parseInt(intakeQty, 10);
-    if (isNaN(qtyNum) || qtyNum < 0) {
+    if (isNaN(qtyNum) || qtyNum <= 0) {
       setStatusMsg({
         type: "error",
-        text: "Jumlah stok harus berupa angka positif.",
+        text: "Jumlah tambah stok harus lebih dari 0 pcs.",
       });
       return;
     }
@@ -133,7 +215,6 @@ export default function InventoryPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           itemId: selectedItemForIntake.id,
-          mode: intakeMode,
           qty: qtyNum,
           price: intakePrice ? parseFloat(intakePrice) : undefined,
           note: intakeNote,
@@ -147,10 +228,10 @@ export default function InventoryPage() {
 
       setStatusMsg({
         type: "success",
-        text: `Stok ${selectedItemForIntake.type.typeName} (Grade ${selectedItemForIntake.grade.gradeName}) berhasil diperbarui: ${json.previousStock} \u2192 ${json.newStock} pcs!`,
+        text: `Stok ${selectedItemForIntake.name || selectedItemForIntake.type.typeName} (${selectedItemForIntake.grade.gradeName}) bertambah: ${json.previousStock} → ${json.newStock} pcs.`,
       });
       setIsIntakeOpen(false);
-      fetchCatalog();
+      fetchAll();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan";
       setStatusMsg({ type: "error", text: msg });
@@ -184,15 +265,15 @@ export default function InventoryPage() {
 
       const json = await res.json();
       if (!res.ok) {
-        throw new Error(json.error || "Gagal menyimpan item kombinasi.");
+        throw new Error(json.error || "Gagal menyimpan kombinasi.");
       }
 
       setStatusMsg({
         type: "success",
-        text: `Item kombinasi berhasil ditambahkan ke katalog!`,
+        text: "Kombinasi produk berhasil ditambahkan ke katalog.",
       });
       setIsNewItemOpen(false);
-      fetchCatalog();
+      fetchAll();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Terjadi kesalahan";
       setStatusMsg({ type: "error", text: msg });
@@ -201,28 +282,52 @@ export default function InventoryPage() {
     }
   };
 
+  const typeFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "Semua Jenis" },
+      ...types.map((t) => ({ value: t.typeName, label: t.typeName })),
+    ],
+    [types]
+  );
+
+  const gradeFilterOptions = useMemo(
+    () => [
+      { value: "all", label: "Semua Grade" },
+      ...grades.map((g) => ({ value: g.gradeName, label: g.gradeName })),
+    ],
+    [grades]
+  );
+
+  const itemSelectOptions = useMemo(
+    () =>
+      items.map((i) => ({
+        value: i.id.toString(),
+        label: `${i.name || i.type.typeName} • ${i.grade.gradeName} (Stok: ${i.stock} pcs)`,
+      })),
+    [items]
+  );
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      <div className="no-print space-y-5">
       {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 border-b border-zinc-100 pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl dark:text-white">
-            Katalog & Manajemen Stok
+          <h1 className="text-xl font-semibold tracking-tight text-zinc-900 sm:text-2xl">
+            Katalog &amp; Manajemen Stok
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Daftar kombinasi Jenis + Grade pakaian, harga jual, dan form input stok masuk.
+          <p className="mt-0.5 text-xs text-zinc-500 sm:text-sm">
+            Buka multi-bal pakaian, kelola sortir grade, HPP rata-rata, dan pantau stok.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={() => {
-              if (items.length > 0) openIntakeForm(items[0]);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
+            onClick={() => setIsBaleModalOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white shadow-2xs hover:bg-indigo-700"
           >
-            <PlusCircle className="h-4 w-4" />
-            Form Input Stok
+            <PackageOpen className="h-3.5 w-3.5" />
+            Buka Bal / Input Stok
           </button>
           <button
             onClick={() => {
@@ -230,10 +335,10 @@ export default function InventoryPage() {
               setNewGradeId(grades[0]?.id.toString() || "");
               setIsNewItemOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-xs font-bold text-slate-700 shadow-xs hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 shadow-2xs hover:bg-zinc-50"
           >
-            <Plus className="h-4 w-4 text-indigo-600" />
-            Tambah Kombinasi Baru
+            <Plus className="h-3.5 w-3.5 text-indigo-600" />
+            Tambah Kombinasi
           </button>
         </div>
       </div>
@@ -241,16 +346,16 @@ export default function InventoryPage() {
       {/* Status Banner */}
       {statusMsg && (
         <div
-          className={`flex items-start gap-3 rounded-xl p-4 text-sm font-medium ${
+          className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-xs font-medium ${
             statusMsg.type === "error"
-              ? "border border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/50 dark:text-rose-200"
-              : "border border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/50 dark:text-emerald-200"
+              ? "border-rose-200 bg-rose-50 text-rose-800"
+              : "border-emerald-200 bg-emerald-50 text-emerald-800"
           }`}
         >
           {statusMsg.type === "error" ? (
-            <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600 dark:text-rose-400" />
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
           ) : (
-            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
           )}
           <div className="flex-1">{statusMsg.text}</div>
           <button
@@ -262,276 +367,370 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* Filters & Search */}
-      <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative flex-1">
-          <Search className="absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Cari jenis pakaian atau grade..."
-            className="w-full rounded-xl border border-slate-200 bg-white py-2 pr-3 pl-9 text-xs text-slate-800 placeholder-slate-400 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100"
-          />
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Filter Type */}
-          <select
-            value={selectedType}
-            onChange={(e) => setSelectedType(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 capitalize focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <option value="all">Semua Jenis</option>
-            {types.map((t) => (
-              <option key={t.id} value={t.typeName}>
-                {t.typeName}
-              </option>
-            ))}
-          </select>
-
-          {/* Filter Grade */}
-          <select
-            value={selectedGrade}
-            onChange={(e) => setSelectedGrade(e.target.value)}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none dark:border-slate-800 dark:bg-slate-900 dark:text-slate-200"
-          >
-            <option value="all">Semua Grade</option>
-            {grades.map((g) => (
-              <option key={g.id} value={g.gradeName}>
-                Grade {g.gradeName}
-              </option>
-            ))}
-          </select>
-
+      {/* Tabs */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="inline-flex rounded-lg border border-zinc-200/80 bg-zinc-100/70 p-0.5">
           <button
-            onClick={fetchCatalog}
-            disabled={loading}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+            type="button"
+            onClick={() => setActiveTab("catalog")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+              activeTab === "catalog"
+                ? "bg-white text-zinc-900 shadow-2xs"
+                : "text-zinc-500 hover:text-zinc-800"
+            }`}
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            <Boxes className="h-3.5 w-3.5" />
+            Katalog Stok ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("bales")}
+            className={`inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+              activeTab === "bales"
+                ? "bg-white text-zinc-900 shadow-2xs"
+                : "text-zinc-500 hover:text-zinc-800"
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            Riwayat Buka Bal ({batches.length})
           </button>
         </div>
       </div>
 
-      {/* Catalog Table */}
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-200 bg-slate-50 text-slate-500 uppercase dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-400">
-              <tr>
-                <th className="py-3.5 px-4 font-bold">Item ID</th>
-                <th className="py-3.5 px-4 font-bold">Jenis Pakaian (type_name)</th>
-                <th className="py-3.5 px-4 font-bold">Grade (grade_name)</th>
-                <th className="py-3.5 px-4 font-bold">Harga Jual (price)</th>
-                <th className="py-3.5 px-4 font-bold">Stok Sistem (stock)</th>
-                <th className="py-3.5 px-4 font-bold">Status Stok</th>
-                <th className="py-3.5 px-4 text-right font-bold">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {loading ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    Memuat data stok...
-                  </td>
-                </tr>
-              ) : filteredItems.length === 0 ? (
-                <tr>
-                  <td colSpan={7} className="py-12 text-center text-slate-400">
-                    Tidak ada item yang sesuai filter.
-                  </td>
-                </tr>
-              ) : (
-                filteredItems.map((item) => {
-                  const isOutOfStock = item.stock <= 0;
-                  const isLowStock = item.stock > 0 && item.stock <= 5;
+      {activeTab === "catalog" ? (
+        <>
+          {/* Filter Toolbar */}
+          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={selectedType}
+                onValueChange={setSelectedType}
+                options={typeFilterOptions}
+                placeholder="Semua Jenis"
+                className="w-36"
+              />
+              <Select
+                value={selectedGrade}
+                onValueChange={setSelectedGrade}
+                options={gradeFilterOptions}
+                placeholder="Semua Grade"
+                className="w-36"
+              />
+              <button
+                onClick={() => void fetchAll()}
+                disabled={loading}
+                title="Muat ulang"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+              </button>
+            </div>
 
-                  return (
-                    <tr
-                      key={item.id}
-                      className="transition-colors hover:bg-slate-50/70 dark:hover:bg-slate-800/40"
-                    >
-                      <td className="py-3.5 px-4 font-mono font-medium text-slate-400">
-                        #{item.id}
-                      </td>
-                      <td className="py-3.5 px-4 font-bold capitalize text-slate-900 dark:text-white">
-                        {item.type.typeName}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-extrabold ${
-                            item.grade.gradeName === "A"
-                              ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-                              : item.grade.gradeName === "B"
-                              ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300"
-                              : "bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300"
-                          }`}
-                        >
-                          Grade {item.grade.gradeName}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 font-semibold text-slate-800 dark:text-slate-200">
-                        {formatCurrency(item.price)}
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="text-sm font-extrabold text-slate-900 dark:text-white">
-                          {item.stock}
-                        </span>{" "}
-                        <span className="text-slate-400">pcs</span>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        {isOutOfStock ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-400">
-                            Habis
-                          </span>
-                        ) : isLowStock ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800 dark:bg-amber-950/60 dark:text-amber-400">
-                            Menipis ({item.stock})
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-400">
-                            Tersedia
-                          </span>
-                        )}
-                      </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button
-                          onClick={() => openIntakeForm(item)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-bold text-emerald-700 shadow-xs hover:bg-emerald-50 dark:border-slate-700 dark:bg-slate-800 dark:text-emerald-400 dark:hover:bg-slate-700"
-                        >
-                          <PlusCircle className="h-3.5 w-3.5" />
-                          Input Stok
-                        </button>
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-zinc-400" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama, SKU, barcode, jenis..."
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs text-zinc-800 placeholder-zinc-400 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
+              />
+            </div>
+          </div>
+
+          {/* Catalog Table */}
+          <div className="overflow-hidden rounded-xl border border-zinc-200/80 bg-white">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-zinc-200/80 bg-zinc-50/80 text-zinc-500">
+                  <tr>
+                    <th className="py-2.5 pr-3 pl-4 font-medium">Produk</th>
+                    <th className="px-3 py-2.5 font-medium">Jenis &amp; Grade</th>
+                    <th className="px-3 py-2.5 text-right font-medium">HPP (Modal)</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Harga Jual</th>
+                    <th className="px-3 py-2.5 text-right font-medium">Stok</th>
+                    <th className="px-3 py-2.5 font-medium">Status</th>
+                    <th className="py-2.5 pr-4 pl-3 text-right font-medium">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-zinc-100">
+                  {loading ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-zinc-400">
+                        Memuat data katalog...
                       </td>
                     </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                  ) : filteredItems.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-12 text-center text-zinc-400">
+                        Tidak ada produk yang sesuai filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredItems.map((item) => (
+                      <tr
+                        key={item.id}
+                        className="transition-colors hover:bg-zinc-50/70"
+                      >
+                        <td className="py-2.5 pr-3 pl-4">
+                          <div className="flex items-center gap-3">
+                            {item.imageUrl ? (
+                              // eslint-disable-next-line @next/next/no-img-element
+                              <img
+                                src={item.imageUrl}
+                                alt={item.name || item.type.typeName}
+                                className="h-9 w-9 shrink-0 rounded-lg border border-zinc-200 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-zinc-200/80 bg-zinc-50 text-zinc-400">
+                                <ImageIcon className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-zinc-900">
+                                {item.name || `${item.type.typeName} (${item.grade.gradeName})`}
+                              </div>
+                              {item.sku || item.barcode ? (
+                                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-zinc-400">
+                                  <ScanBarcode className="h-3 w-3" />
+                                  <span className="font-mono">
+                                    {item.sku || item.barcode}
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="mt-0.5 text-[11px] text-zinc-400">
+                                  Stok kategori umum
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-zinc-800">
+                              {item.type.typeName}
+                            </span>
+                            <GradeBadge gradeName={item.grade.gradeName} />
+                          </div>
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right text-zinc-500">
+                          {formatCurrency(item.costPrice)}
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right font-medium text-zinc-900">
+                          {formatCurrency(item.price)}
+                        </td>
+                        <td className="tabular-nums px-3 py-2.5 text-right font-semibold text-zinc-900">
+                          {item.stock} pcs
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <StockStatusBadge stock={item.stock} />
+                        </td>
+                    <td className="py-2.5 pr-4 pl-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        {(item.barcode || item.sku) && (
+                          <button
+                            type="button"
+                            onClick={() => setPrintItems([item])}
+                            title="Cetak Label Barcode"
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                          >
+                            <Printer className="h-3 w-3 text-indigo-600" />
+                            Barcode
+                          </button>
+                        )}
+                        <button
+                          onClick={() => openIntakeForm(item)}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50"
+                        >
+                          <PlusCircle className="h-3 w-3 text-emerald-600" />
+                          Tambah Stok
+                        </button>
+                      </div>
+                    </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      ) : (
+        /* RIWAYAT BUKA BAL TAB */
+        <div className="space-y-3">
+          {batches.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-zinc-200 py-14 text-center text-xs text-zinc-400">
+              Belum ada riwayat buka bal. Klik &ldquo;Buka Bal / Input Stok&rdquo; untuk memulai.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              {batches.map((batch) => (
+                <div
+                  key={batch.id}
+                  className="rounded-xl border border-zinc-200/80 bg-white p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-zinc-900">
+                          {batch.batchCode}
+                        </span>
+                        <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-medium text-indigo-700">
+                          {batch.baleCount} Bal {batch.typeName}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-zinc-400">
+                        Dibuka {formatDate(batch.openedAt)}
+                      </div>
+                      {batch.note && (
+                        <div className="mt-1 text-xs text-zinc-600">
+                          {batch.note}
+                        </div>
+                      )}
+                    </div>
+                    <div className="text-right">
+                      <div className="tabular-nums text-xs font-semibold text-zinc-900">
+                        {batch.totalPcs} pcs
+                      </div>
+                      <div className="tabular-nums text-[11px] text-zinc-400">
+                        {batch.avgPcsPerBale.toFixed(1)} pcs/bal
+                      </div>
+                    </div>
+                  </div>
 
-      {/* DEDICATED STOCK INTAKE MODAL */}
+                  <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-zinc-100 bg-zinc-50/70 p-2.5 text-xs">
+                    <div>
+                      <div className="text-[11px] text-zinc-400">Modal Bal</div>
+                      <div className="tabular-nums font-semibold text-zinc-800">
+                        {formatCurrency(batch.totalCost)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-zinc-400">HPP / pcs</div>
+                      <div className="tabular-nums font-semibold text-zinc-800">
+                        {formatCurrency(batch.avgUnitCost)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-zinc-400">Est. Profit</div>
+                      <div
+                        className={`tabular-nums font-semibold ${
+                          batch.estimatedProfit >= 0
+                            ? "text-emerald-700"
+                            : "text-rose-700"
+                        }`}
+                      >
+                        {formatCurrency(batch.estimatedProfit)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5">
+                    {batch.sortItems.map((si) => (
+                      <span
+                        key={si.id}
+                        className="tabular-nums rounded-md border border-zinc-200 bg-white px-2 py-0.5 text-[11px] text-zinc-700"
+                      >
+                        {si.gradeName}: <strong>{si.qty}</strong> pcs &bull;{" "}
+                        {formatCurrency(si.sellingPrice)}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MULTI-BALE ONBOARDING MODAL */}
+      {isBaleModalOpen && (
+        <BaleIntakeModal
+          open={isBaleModalOpen}
+          onClose={() => setIsBaleModalOpen(false)}
+          types={types}
+          grades={grades}
+          items={items}
+          existingBatchCount={batches.length}
+          onSuccess={(msg) => {
+            setStatusMsg({ type: "success", text: msg });
+            fetchAll();
+          }}
+          onTypeAdded={(newType) => {
+            setTypes((prev) =>
+              prev.some((t) => t.id === newType.id) ? prev : [...prev, newType]
+            );
+          }}
+        />
+      )}
+
+      {/* QUICK ADD-ONLY STOCK INTAKE MODAL */}
       {isIntakeOpen && selectedItemForIntake && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-slate-800">
-              <div className="flex items-center gap-2">
-                <div className="rounded-xl bg-emerald-100 p-2 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400">
-                  <PlusCircle className="h-5 w-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-slate-900 dark:text-white">
-                    Form Input Stok Masuk
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Dedicated stock intake form untuk pakaian thrift
-                  </p>
-                </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-xl">
+            <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-zinc-900">
+                  Tambah Stok Satuan
+                </h3>
+                <p className="text-xs text-zinc-500">
+                  Menambahkan stok masuk (+) ke produk terpilih.
+                </p>
               </div>
               <button
                 onClick={() => setIsIntakeOpen(false)}
-                className="text-slate-400 hover:text-slate-600"
+                className="rounded-lg px-2 py-1 text-sm text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
               >
                 &times;
               </button>
             </div>
 
             <form onSubmit={handleStockIntakeSubmit} className="mt-4 space-y-4">
-              {/* Item Selector */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Target Pakaian:
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Produk Target
                 </label>
-                <select
-                  value={selectedItemForIntake.id}
-                  onChange={(e) => {
-                    const found = items.find(
-                      (i) => i.id === parseInt(e.target.value, 10)
-                    );
+                <Select
+                  value={selectedItemForIntake.id.toString()}
+                  onValueChange={(val) => {
+                    const found = items.find((i) => i.id === parseInt(val, 10));
                     if (found) {
                       setSelectedItemForIntake(found);
                       setIntakePrice(found.price.toString());
                     }
                   }}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 capitalize dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  {items.map((i) => (
-                    <option key={i.id} value={i.id}>
-                      {i.type.typeName} &bull; Grade {i.grade.gradeName} (Stok Saat Ini: {i.stock} pcs)
-                    </option>
-                  ))}
-                </select>
+                  options={itemSelectOptions}
+                  className="w-full"
+                />
               </div>
 
-              {/* Mode: Add vs Set */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Metode Input Stok:
-                </label>
-                <div className="mt-1.5 grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setIntakeMode("add")}
-                    className={`rounded-xl border p-3 text-left transition-all ${
-                      intakeMode === "add"
-                        ? "border-emerald-600 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200"
-                        : "border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    <div className="text-xs font-bold">+ Tambah Stok Baru</div>
-                    <div className="mt-0.5 text-[11px] opacity-75">
-                      Menambahkan jumlah pcs ke stok yang sudah ada ({selectedItemForIntake.stock} + Qty).
-                    </div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIntakeMode("set")}
-                    className={`rounded-xl border p-3 text-left transition-all ${
-                      intakeMode === "set"
-                        ? "border-emerald-600 bg-emerald-50 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/50 dark:text-emerald-200"
-                        : "border-slate-200 bg-white text-slate-600 dark:border-slate-800 dark:bg-slate-800 dark:text-slate-300"
-                    }`}
-                  >
-                    <div className="text-xs font-bold">= Tetapkan Jumlah Stok</div>
-                    <div className="mt-0.5 text-[11px] opacity-75">
-                      Menimpa stok sistem secara langsung dengan nilai baru.
-                    </div>
-                  </button>
-                </div>
-              </div>
-
-              {/* Quantity */}
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  {intakeMode === "add" ? "Jumlah Ditambahkan (pcs):" : "Stok Baru Ditetapkan (pcs):"}
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Jumlah Ditambahkan (pcs)
                 </label>
                 <input
                   type="number"
-                  min="0"
+                  min="1"
                   required
                   value={intakeQty}
                   onChange={(e) => setIntakeQty(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-extrabold text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
+                  className="tabular-nums h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm font-semibold text-zinc-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                 />
-                <div className="mt-1 text-[11px] text-slate-500">
-                  Estimasi hasil stok:{" "}
-                  <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                    {intakeMode === "add"
-                      ? selectedItemForIntake.stock + (parseInt(intakeQty, 10) || 0)
-                      : parseInt(intakeQty, 10) || 0}{" "}
-                    pcs
+                <div className="mt-1.5 text-[11px] text-zinc-500">
+                  Stok saat ini:{" "}
+                  <span className="tabular-nums font-medium">
+                    {selectedItemForIntake.stock}
+                  </span>{" "}
+                  &rarr; Estimasi setelah simpan:{" "}
+                  <span className="tabular-nums font-semibold text-emerald-700">
+                    {selectedItemForIntake.stock + (parseInt(intakeQty, 10) || 0)} pcs
                   </span>
                 </div>
               </div>
 
-              {/* Selling Price */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Penyesuaian Harga Jual Satuan (Rp):
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Penyesuaian Harga Jual Satuan (Rp)
                 </label>
                 <input
                   type="number"
@@ -539,37 +738,35 @@ export default function InventoryPage() {
                   min="0"
                   value={intakePrice}
                   onChange={(e) => setIntakePrice(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
+                  className="tabular-nums h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                 />
               </div>
 
-              {/* Audit Note */}
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Catatan / Keterangan Sumber Stok:
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Catatan Sumber Stok
                 </label>
                 <input
                   type="text"
-                  placeholder="Misal: Buka bal celana USA, sortir ulang grade A"
+                  placeholder="Misal: Tambahan sortir bal baru"
                   value={intakeNote}
                   onChange={(e) => setIntakeNote(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 focus:border-emerald-500 focus:outline-none dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                 />
               </div>
 
-              {/* Actions */}
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+              <div className="flex justify-end gap-2 border-t border-zinc-100 pt-3">
                 <button
                   type="button"
                   onClick={() => setIsIntakeOpen(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="h-9 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={intakeLoading}
-                  className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
+                  className="h-9 rounded-lg bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
                   {intakeLoading ? "Menyimpan..." : "Simpan Stok Masuk"}
                 </button>
@@ -581,89 +778,88 @@ export default function InventoryPage() {
 
       {/* NEW COMBINATION MODAL */}
       {isNewItemOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/40 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-5 shadow-xl">
+            <h3 className="text-sm font-semibold text-zinc-900">
               Tambah Kombinasi Pakaian Baru
             </h3>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-0.5 text-xs text-zinc-500">
               Buat kombinasi baru antara jenis pakaian dan grade.
             </p>
 
             <form onSubmit={handleCreateNewItem} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Jenis Pakaian (Type):
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Jenis Pakaian
                 </label>
-                <select
+                <Select
                   value={newTypeId}
-                  onChange={(e) => setNewTypeId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold capitalize dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  {types.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.typeName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Grade:
-                </label>
-                <select
-                  value={newGradeId}
-                  onChange={(e) => setNewGradeId(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
-                >
-                  {grades.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      Grade {g.gradeName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Harga Jual Satuan (Rp):
-                </label>
-                <input
-                  type="number"
-                  step="1000"
-                  required
-                  value={newPrice}
-                  onChange={(e) => setNewPrice(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
+                  onValueChange={setNewTypeId}
+                  options={types.map((t) => ({
+                    value: t.id.toString(),
+                    label: t.typeName,
+                  }))}
+                  placeholder="Pilih jenis..."
+                  className="w-full"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
-                  Stok Awal (pcs):
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Grade
+                </label>
+                <Select
+                  value={newGradeId}
+                  onValueChange={setNewGradeId}
+                  options={grades.map((g) => ({
+                    value: g.id.toString(),
+                    label: g.gradeName,
+                  }))}
+                  placeholder="Pilih grade..."
+                  className="w-full"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Harga Jual Satuan (Rp)
+                </label>
+                <input
+                  type="number"
+                  step="1000"
+                  min="0"
+                  required
+                  value={newPrice}
+                  onChange={(e) => setNewPrice(e.target.value)}
+                  className="tabular-nums h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-medium text-zinc-700">
+                  Stok Awal (pcs)
                 </label>
                 <input
                   type="number"
                   min="0"
                   value={newInitialStock}
                   onChange={(e) => setNewInitialStock(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-800 dark:text-slate-100"
+                  className="tabular-nums h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                 />
               </div>
 
-              <div className="flex justify-end gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+              <div className="flex justify-end gap-2 border-t border-zinc-100 pt-3">
                 <button
                   type="button"
                   onClick={() => setIsNewItemOpen(false)}
-                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  className="h-9 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
                   disabled={newItemLoading}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="h-9 rounded-lg bg-zinc-900 px-4 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50"
                 >
                   {newItemLoading ? "Menyimpan..." : "Simpan Kombinasi"}
                 </button>
@@ -672,6 +868,13 @@ export default function InventoryPage() {
           </div>
         </div>
       )}
+      </div>
+
+      <BarcodePrintSheet
+        open={printItems.length > 0}
+        onClose={() => setPrintItems([])}
+        items={printItems}
+      />
     </div>
   );
 }

@@ -1,29 +1,23 @@
 import { NextResponse } from "next/server";
-import { db } from "@/lib/db";
+import { supabase, mapStockCheckRow } from "@/lib/supabase";
 
 export async function GET() {
   try {
-    const checks = await db.stockCheck.findMany({
-      include: {
-        stockCheckDetails: {
-          include: {
-            item: {
-              include: {
-                type: true,
-                grade: true,
-              },
-            },
-          },
-        },
-      },
-      orderBy: { checkedAt: "desc" },
-    });
+    const { data, error } = await supabase
+      .from("stock_check")
+      .select("*, stock_check_detail(*, items(*, types(*), grades(*)))")
+      .order("checked_at", { ascending: false })
+      .limit(30);
 
-    return NextResponse.json({ checks });
+    if (error) throw error;
+
+    return NextResponse.json({
+      checks: (data ?? []).map(mapStockCheckRow),
+    });
   } catch (error: unknown) {
     console.error("Failed to fetch stock checks:", error);
     return NextResponse.json(
-      { error: "Failed to fetch stock checks." },
+      { error: "Gagal mengambil riwayat stock opname." },
       { status: 500 }
     );
   }
@@ -51,81 +45,31 @@ export async function POST(req: Request) {
 
     if (!details || !Array.isArray(details) || details.length === 0) {
       return NextResponse.json(
-        { error: "Audit details cannot be empty." },
+        { error: "Detail audit stok tidak boleh kosong." },
         { status: 400 }
       );
     }
 
-    const result = await db.$transaction(async (tx) => {
-      // 1. Create StockCheck header
-      const stockCheck = await tx.stockCheck.create({
-        data: {
-          checkedAt: new Date(),
-          checkedBy: checkedBy?.trim() || "Auditor",
-          note: note ? note.trim() : null,
-        },
-      });
-
-      // 2. Process details
-      for (const entry of details) {
-        const item = await tx.item.findUnique({
-          where: { id: entry.itemId },
-        });
-
-        if (!item) {
-          throw new Error(`Item ${entry.itemId} not found`);
-        }
-
-        const systemQty = item.stock;
-        const actualQty = Math.max(0, Math.floor(Number(entry.actualQty) || 0));
-        const difference = actualQty - systemQty;
-
-        await tx.stockCheckDetail.create({
-          data: {
-            stockCheckId: stockCheck.id,
-            itemId: item.id,
-            systemQty,
-            actualQty,
-            difference,
-          },
-        });
-
-        // "Option to start a match / reconcile stock"
-        if (reconcileStock) {
-          await tx.item.update({
-            where: { id: item.id },
-            data: {
-              stock: actualQty,
-            },
-          });
-        }
-      }
-
-      return await tx.stockCheck.findUnique({
-        where: { id: stockCheck.id },
-        include: {
-          stockCheckDetails: {
-            include: {
-              item: {
-                include: {
-                  type: true,
-                  grade: true,
-                },
-              },
-            },
-          },
-        },
-      });
+    const { data, error } = await supabase.rpc("process_stock_check", {
+      p_checked_by: checkedBy?.trim() || "Auditor",
+      p_note: note?.trim() || null,
+      p_reconcile: Boolean(reconcileStock),
+      p_details: details,
     });
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
 
     return NextResponse.json({
       success: true,
-      stockCheck: result,
+      stockCheck: data,
       reconciled: Boolean(reconcileStock),
     });
   } catch (error: unknown) {
     console.error("Stock check failed:", error);
-    const msg = error instanceof Error ? error.message : "Failed to record stock audit.";
+    const msg =
+      error instanceof Error ? error.message : "Gagal menyimpan stock opname.";
     return NextResponse.json({ error: msg }, { status: 500 });
   }
 }
