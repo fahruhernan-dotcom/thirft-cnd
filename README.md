@@ -1,66 +1,120 @@
 # Thrift Shop Inventory and POS
 
-A Next.js application for managing thrift shop inventory, point-of-sale transactions, and physical stock checks. The current database is SQLite, managed with Prisma.
+A Next.js application for thrift shop inventory, bale intake, point-of-sale transactions, stock checks, and monthly financial reporting. The application uses Supabase PostgreSQL and Supabase Storage.
 
 ## Database schema
 
-The diagram below reflects [`prisma/schema.prisma`](./prisma/schema.prisma). The `type` and `grade` tables define the categories and condition grades used by each inventory item. Sales and stock checks record their line details in separate tables.
-
-![Entity relationship diagram](./public/erd.png)
+This ER diagram is based on the current database migration in [`supabase/migrations/001_initial_thrift_schema.sql`](./supabase/migrations/001_initial_thrift_schema.sql). Optional foreign keys are marked nullable.
 
 ```mermaid
 erDiagram
-    type ||--o{ items : type_id
-    grade ||--o{ items : grade_id
-    items ||--o{ sales_detail : item_id
+    types ||--o{ bale_batches : type_id
+    types ||--o{ items : type_id
+    grades ||--o{ bale_sort_items : grade_id
+    grades ||--o{ items : grade_id
+    bale_batches ||--o{ bale_sort_items : batch_id
+    bale_batches o|--o{ items : bale_batch_id
+    bale_batches o|--o{ expenses : bale_batch_id
     sales ||--o{ sales_detail : sale_id
-    items ||--o{ stock_check_detail : item_id
+    items ||--o{ sales_detail : item_id
     stock_check ||--o{ stock_check_detail : stock_check_id
+    items ||--o{ stock_check_detail : item_id
 
-    type {
-        int id PK
-        string type_name UK
+    types {
+        bigint id PK
+        varchar type_name UK
+        timestamptz created_at
     }
 
-    grade {
-        int id PK
-        string grade_name UK
+    grades {
+        bigint id PK
+        varchar grade_name UK
+        int sort_order
+        boolean is_default
+        timestamptz created_at
+    }
+
+    bale_batches {
+        bigint id PK
+        varchar batch_code UK
+        bigint type_id FK
+        int bale_count
+        numeric cost_per_bale
+        numeric total_cost
+        int total_pcs
+        numeric avg_unit_cost
+        timestamptz opened_at
+        text note "nullable"
+        timestamptz created_at
+    }
+
+    bale_sort_items {
+        bigint id PK
+        bigint batch_id FK
+        bigint grade_id FK
+        int qty
+        numeric selling_price
+        numeric avg_unit_cost
     }
 
     items {
-        int id PK
-        int type_id FK
-        int grade_id FK
-        float price
+        bigint id PK
+        varchar sku UK "nullable"
+        varchar barcode UK "nullable"
+        bigint type_id FK
+        bigint grade_id FK
+        bigint bale_batch_id FK "nullable"
+        varchar name "nullable"
+        text image_url "nullable"
+        numeric cost_price
+        numeric price
         int stock
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     sales {
-        int id PK
-        datetime sold_at
-        float total
+        bigint id PK
+        varchar receipt_no UK "nullable"
+        timestamptz sold_at
+        numeric total
+        varchar payment_method
+        numeric paid_amount
+        numeric change_amount
+        text note "nullable"
     }
 
     sales_detail {
-        int id PK
-        int sale_id FK
-        int item_id FK
+        bigint id PK
+        bigint sale_id FK
+        bigint item_id FK
         int qty
-        float price_at_sale
-        float subtotal
+        numeric price_at_sale
+        numeric cost_at_sale
+        numeric subtotal
+    }
+
+    expenses {
+        bigint id PK
+        date expense_date
+        varchar category
+        text description
+        numeric amount
+        bigint bale_batch_id FK "nullable"
+        timestamptz created_at
     }
 
     stock_check {
-        int id PK
-        datetime checked_at
-        string checked_by "optional"
-        string note "optional"
+        bigint id PK
+        timestamptz checked_at
+        varchar checked_by "nullable"
+        text note "nullable"
     }
 
     stock_check_detail {
-        int id PK
-        int stock_check_id FK
-        int item_id FK
+        bigint id PK
+        bigint stock_check_id FK
+        bigint item_id FK
         int system_qty
         int actual_qty
         int difference
@@ -71,27 +125,28 @@ erDiagram
 
 | Table | Purpose |
 | --- | --- |
-| `type` | Unique clothing types. |
-| `grade` | Unique item condition grades. |
-| `items` | Inventory and price for each unique type and grade pair. |
-| `sales` | Sale transaction date and total. |
-| `sales_detail` | Items sold, quantity, sale-time price, and subtotal. |
-| `stock_check` | Stock-check date, optional auditor, and optional note. |
-| `stock_check_detail` | System and counted quantities, with their difference. |
+| `types`, `grades` | Clothing types and condition grades. |
+| `bale_batches`, `bale_sort_items` | Bale intake batches, cost details, and quantities sorted by grade. |
+| `items` | Product catalog, SKU/barcode, cost and selling prices, and current stock. |
+| `sales`, `sales_detail` | Sale totals and line items with sale-time price and cost snapshots. |
+| `expenses` | Operating expenses, optionally linked to a bale batch. |
+| `stock_check`, `stock_check_detail` | Physical stock counts, recorded differences, and optional reconciliation. |
+
+Product photos are stored in the `product-images` Supabase Storage bucket configured by the second migration.
 
 ## Features
 
-- Inventory management, including stock intake and price updates.
-- POS checkout with stock validation and transactional stock deductions.
-- Stock checks with an option to reconcile system stock to the physical count.
-- Dashboard with inventory, sales, and stock-check metrics.
+- Record one or more bales, sort quantities by grade, update stock and average cost, and optionally record the bale purchase as an expense.
+- Manage catalog products, including bulk photo upload and SKU/barcode generation and label printing.
+- Process POS sales with supported payment methods, cash change calculation, and stock validation.
+- Record physical stock checks and optionally reconcile the system quantities.
+- View dashboard metrics and monthly revenue, cost of goods sold, expenses, and profit.
 
 ## Tech stack
 
 - Next.js App Router, React, and TypeScript
-- Tailwind CSS
-- Prisma ORM with SQLite
-- Lucide React icons
+- Supabase PostgreSQL, Supabase Storage, and `@supabase/supabase-js`
+- Tailwind CSS, Radix UI, Lucide React, Recharts, and JsBarcode
 
 ## Getting started
 
@@ -101,12 +156,19 @@ Install dependencies:
 npm install
 ```
 
-Create or update the SQLite database from the Prisma schema and seed the initial types, grades, and inventory:
+Create a `.env.local` file using `.env.example` and set your Supabase project URL and anon/publishable key:
 
-```bash
-npm run db:push
-npm run db:seed
+```env
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-ref.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-or-publishable-key
 ```
+
+In the Supabase SQL Editor, run the migrations in order:
+
+1. [`supabase/migrations/001_initial_thrift_schema.sql`](./supabase/migrations/001_initial_thrift_schema.sql)
+2. [`supabase/migrations/002_storage_and_rpc_functions.sql`](./supabase/migrations/002_storage_and_rpc_functions.sql)
+
+Optionally run [`supabase/seed.sql`](./supabase/seed.sql) to insert the initial clothing types and grades.
 
 Start the development server:
 
@@ -116,4 +178,4 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-The current database is a local SQLite file (`prisma/dev.db`). A local SQLite file is not suitable for persistent production data on Vercel's serverless filesystem; use a production database with persistent storage before relying on a Vercel deployment for live inventory.
+For Vercel, add the same two environment variables to the project's Environment Variables settings and redeploy. The migrations currently create permissive demo row-level security policies; replace them with appropriate access policies before using real business data.
